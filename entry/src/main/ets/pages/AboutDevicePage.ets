@@ -161,11 +161,11 @@ export struct AboutDevicePage {
             })
             .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
             .clip(true)
-            .margin({ left: HwSpace.lg, right: HwSpace.lg })
 
             Blank().height(40)
           }
           .width('100%')
+          .padding({ left: HwSpace.lg, right: HwSpace.lg })
         }
         .width('100%')
         .height('100%')

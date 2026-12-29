@@ -2833,20 +2833,15 @@ struct HomePage {
     Column({ space: 5 }) {
       Text(chip.name)
         .fontFamily(this.appFontFamily(chip.name))
-        .fontWeight(this.selectedRoomKey === chip.key && this.homeLayout === 'rooms' ? FontWeight.Bold :
-          (this.selectedRoomKey === chip.key ? FontWeight.Medium : FontWeight.Normal))
-        .fontSize(this.homeLayout === 'rooms' ? 17 : 15)
-        .fontColor(this.selectedRoomKey === chip.key
-          ? ((this.homeLayout === 'classic' && this.useLightHomeHeaderText()) ? Color.White : HwColor.primary)
-          : ((this.homeLayout === 'classic' && this.useLightHomeHeaderText()) ? '#EBFFFFFF' : HwColor.textSecondary))
+        .fontWeight(this.selectedRoomKey === chip.key ? FontWeight.Medium : FontWeight.Normal)
+        .fontSize(16)
+        .fontColor(this.selectedRoomKey === chip.key ? HwColor.primary : HwColor.textSecondary)
         .maxLines(1)
       Row()
         .width(this.homeLayout === 'rooms' ? 35 : 20)
         .height(3)
         .borderRadius(2)
-        .backgroundColor(this.selectedRoomKey === chip.key
-          ? ((this.homeLayout === 'classic' && this.useLightHomeHeaderText()) ? Color.White : HwColor.primary)
-          : Color.Transparent)
+        .backgroundColor(this.selectedRoomKey === chip.key ? HwColor.primary : Color.Transparent)
     }
     .height(36)
     .padding({ left: 6, right: 6, top: 4 })

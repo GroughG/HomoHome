@@ -2409,14 +2409,6 @@ export struct DeviceDetailPage {
     params.onSettings = () => {
       this.showMoreSheet = true;
     };
-    if (this.actions.length > 0) {
-      const actionEntry = new DeviceMenuEntry();
-      actionEntry.label = `动作 · ${this.actions.length}`;
-      actionEntry.onTap = () => {
-        this.showMoreSheet = true;
-      };
-      params.entries.push(actionEntry);
-    }
     params.isDarkMode = this.isDarkMode;
     if (this.homeChannels.length > 1) {
       params.showSplit = true;
@@ -5248,7 +5240,7 @@ export struct DeviceDetailPage {
           value: [{
             content: {
               label: '更多',
-              icon: $r('sys.symbol.ellipsis_circle'),
+              icon: $r('sys.symbol.dot_grid_2x2'),
               isEnabled: true,
               componentId: 'deviceMoreMenu',
               action: () => {
@@ -5294,11 +5286,6 @@ class PropertyCandidate {
   }
 }
 
-class DeviceMenuEntry {
-  label: string = '';
-  onTap: () => void = () => {};
-}
-
 class DeviceMoreMenuParams {
   onRefresh: () => void = () => {};
   onShare: () => void = () => {};
@@ -5310,14 +5297,17 @@ class DeviceMoreMenuParams {
   showSplit: boolean = false;
   splitOn: boolean = false;
   isDarkMode: boolean = false;
-  entries: DeviceMenuEntry[] = [];
 }
 
 @Builder
 function deviceMoreMenuSplitItem(params: DeviceMoreMenuParams) {
-  Row({ space: 12 }) {
+  Row({ space: 8 }) {
+    SymbolGlyph($r('sys.symbol.rectangle_split_2x1'))
+      .fontSize(24)
+      .fontColor([params.isDarkMode ? '#FFFFFF' : '#E6000000'])
     Text('首页按键拆分')
-      .fontSize(14)
+      .fontSize(16)
+      .fontWeight(FontWeight.Medium)
       .fontColor(params.isDarkMode ? '#FFFFFF' : '#E6000000')
       .layoutWeight(1)
     Toggle({ type: ToggleType.Switch, isOn: params.splitOn })
@@ -5357,10 +5347,6 @@ function deviceMoreMenuBuilder(params: DeviceMoreMenuParams) {
       symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.info_circle'))
     })
       .onClick(() => { params.onAbout(); })
-    ForEach(params.entries, (entry: DeviceMenuEntry) => {
-      MenuItem({ content: entry.label })
-        .onClick(() => { entry.onTap(); })
-    }, (entry: DeviceMenuEntry, index: number) => `${entry.label}_${index}`)
     if (params.showSplit) {
       MenuItem(deviceMoreMenuSplitItem(params))
     }

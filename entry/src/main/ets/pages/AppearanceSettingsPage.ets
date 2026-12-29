@@ -24,7 +24,7 @@
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
 import { gradientBlurStyle } from '../utils/NavTitleBar';
 import { uiAppearance } from '@kit.ArkUI';
-import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { text } from '@kit.ArkGraphics2D';
@@ -69,10 +69,7 @@ struct AppearanceSettingsPage {
   @StorageLink('glassCardEnabled') glassCardEnabled: boolean = true;
   @StorageLink('immersiveLightEnabled') immersiveLightEnabled: boolean = true;
   @StorageLink('customFonts') customFonts: string[] = [];
-  @State appIcon: string = '';
   @State themeMode: number = AppSettingsStore.getNumber('themeMode', ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
-  @State hasAlternateIcons: boolean = false;
-  @State changingIcon: boolean = false;
   @State backgroundMessage: string = '';
   @State fontMessage: string = '';
   @State availableFonts: string[] = [];
@@ -86,7 +83,6 @@ struct AppearanceSettingsPage {
 
   onPageShow(): void {
     this.refreshAvailableFonts();
-    this.readAppIcon();
   }
 
   private changeTheme(mode: ConfigurationConstant.ColorMode): void {
@@ -109,48 +105,6 @@ struct AppearanceSettingsPage {
       .borderRadius(10).backgroundColor(this.themeMode === mode ? HwColor.accentFill : Color.Transparent)
       .accessibilityText(label + (this.themeMode === mode ? '，已选' : ''))
       .onClick(() => this.changeTheme(mode))
-  }
-
-  private async readAppIcon(): Promise<void> {
-    if (typeof bundleManager.getAlternateIcons !== 'function' ||
-      typeof bundleManager.setAlternateIcon !== 'function') return;
-    try {
-      const icons = await bundleManager.getAlternateIcons();
-      this.appIcon = icons.find(icon => icon.enabled)?.iconName ?? '';
-      this.hasAlternateIcons = icons.length > 0;
-    } catch (_err) {
-      this.hasAlternateIcons = false;
-    }
-  }
-
-  private async changeAppIcon(name: string): Promise<void> {
-    if (this.changingIcon || this.appIcon === name) return;
-    this.changingIcon = true;
-    try {
-      await bundleManager.setAlternateIcon(name);
-      await this.readAppIcon();
-    } catch (_err) {
-      this.getUIContext().getPromptAction().showToast({ message: '桌面图标更换失败，请稍后重试' });
-    } finally {
-      this.changingIcon = false;
-    }
-  }
-
-  @Builder
-  appIconOption(name: string, label: string, icon: Resource) {
-    Column({ space: 6 }) {
-      Image(icon).width('85%').constraintSize({ maxWidth: 58 }).aspectRatio(1).borderRadius('23%')
-      Text(this.appIcon === name ? '✓ ' + label : label)
-        .fontSize(13).fontColor(this.appIcon === name ? HwColor.accentText : HwColor.textPrimary)
-    }
-    .padding({ top: 8, bottom: 8 })
-    .layoutWeight(1)
-    .borderRadius(14)
-    .backgroundColor(this.appIcon === name ? HwColor.accentFill : Color.Transparent)
-    .accessibilityGroup(true)
-    .accessibilityText(label + (this.appIcon === name ? '，当前图标' : '，设为桌面图标'))
-    .enabled(!this.changingIcon)
-    .onClick(() => { this.changeAppIcon(name); })
   }
 
   private fontDir(): string {
@@ -832,32 +786,6 @@ struct AppearanceSettingsPage {
             })
             .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
             .clip(true)
-
-            if (this.hasAlternateIcons) {
-              this.sectionTitle('桌面图标')
-              Column() {
-                Row({ space: 4 }) {
-                  this.appIconOption('', '默认', $r('app.media.mijia_icon'))
-                  this.appIconOption('night', '夜蓝', $r('app.media.home_night'))
-                  this.appIconOption('mint', '薄荷', $r('app.media.home_mint'))
-                  this.appIconOption('sunset', '落日', $r('app.media.home_sunset'))
-                }
-                Row({ space: 4 }) {
-                  this.appIconOption('switch_blue', '开关蓝', $r('app.media.home_switch_blue'))
-                  this.appIconOption('switch_night', '开关夜', $r('app.media.home_switch_night'))
-                  this.appIconOption('switch_mint', '开关绿', $r('app.media.home_switch_mint'))
-                  this.appIconOption('switch_sunset', '开关橙', $r('app.media.home_switch_sunset'))
-                }
-                Row({ space: 4 }) {
-                  this.appIconOption('zj_blue', 'ZJ蓝', $r('app.media.home_zj_blue'))
-                  this.appIconOption('zj_night', 'ZJ夜', $r('app.media.home_zj_night'))
-                  this.appIconOption('zj_mint', 'ZJ绿', $r('app.media.home_zj_mint'))
-                  this.appIconOption('zj_sunset', 'ZJ橙', $r('app.media.home_zj_sunset'))
-                }
-              }
-              .width('100%').padding(8).borderRadius(HwRadius.card)
-              .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
-            }
 
             this.sectionTitle('字体')
 
