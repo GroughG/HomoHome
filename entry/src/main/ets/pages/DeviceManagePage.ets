@@ -25,6 +25,7 @@ import {
   cardGlassBorderColor,
   cardGlassBorderWidth,
   cardMaterialModifier,
+  pillMaterialModifier,
   surfaceCardBackground
 } from '../utils/SystemMaterial';
 import { AppBackground } from '../components/AppBackground';
@@ -636,44 +637,25 @@ export struct DeviceManagePage {
                 .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
                 .clip(true)
 
-                // 玻璃搜索栏
-                Row({ space: 8 }) {
-                  SymbolGlyph($r('sys.symbol.magnifyingglass'))
-                    .fontSize(16)
-                    .fontColor([HwColor.textSecondary])
-                  TextInput({ text: this.searchKeyword, placeholder: '搜索设备名称、房间或型号' })
-                    .layoutWeight(1)
-                    .height(40)
-                    .padding(0)
-                    .fontSize(14)
-                    .backgroundColor(Color.Transparent)
-                    .fontColor(HwColor.textPrimary)
-                    .placeholderColor(HwColor.textSecondary)
-                    .caretColor(HwColor.primary)
-                    .onChange((value: string) => {
-                      this.searchKeyword = value;
-                    })
-                  if (this.searchKeyword.length > 0) {
-                    SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
-                      .fontSize(16)
-                      .fontColor([HwColor.textSecondary])
-                      .onClick(() => {
-                        this.searchKeyword = '';
-                      })
-                  }
-                }
-                .width('100%')
-                .height(44)
-                .padding({ left: 14, right: 14 })
-                .borderRadius(16)
-                .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
-                .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
-                .border({
-                  width: cardGlassBorderWidth(this.glassCardEnabled),
-                  color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
-                })
-                .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
-                .alignItems(VerticalAlign.Center)
+                Search({ value: this.searchKeyword, placeholder: '搜索设备名称、房间或型号' })
+                  .width('100%')
+                  .height(48)
+                  .textFont({ size: 14 })
+                  .placeholderFont({ size: 14 })
+                  .fontColor(HwColor.textPrimary)
+                  .placeholderColor(HwColor.textSecondary)
+                  .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+                  .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+                  .border({
+                    width: cardGlassBorderWidth(this.glassCardEnabled),
+                    color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+                  })
+                  .borderRadius(24)
+                  .clip(true)
+                  .attributeModifier(pillMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode))
+                  .onChange((value: string) => {
+                    this.searchKeyword = value;
+                  })
 
                 if (this.filteredDevices().length === 0) {
                   Column({ space: 8 }) {

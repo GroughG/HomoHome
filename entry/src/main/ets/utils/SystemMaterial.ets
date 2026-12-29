@@ -348,3 +348,28 @@ export function headerBarBackground(isDark: boolean, hasCustomBg: boolean): Reso
 export function headerBarBlurStyle(_isDark: boolean): BlurStyle {
   return BlurStyle.NONE;
 }
+
+/**
+ * 分段页签（SegmentButton）原生沉浸材质：最高档沉浸光感（光随指动 + 交互形变）。
+ * 材质底色保持通透，交由系统 ImmersiveMaterial 呈现折射与光影。
+ */
+export function segmentSystemMaterial(
+  glassEnabled: boolean,
+  immersiveLightEnabled: boolean,
+  isDark: boolean
+): uiMaterial.Material | undefined {
+  if (!glassEnabled || !supportsApi26ImmersiveMaterial()) {
+    return undefined;
+  }
+  try {
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.THIN,
+      materialColor: isDark ? '#2E1A2430' : '#2EFFFFFF',
+      applyShadow: true,
+      interactive: true,
+      lightEffect: immersiveLightEnabled ? { color: isDark ? '#CC8CC8FF' : '#FFFFFFFF' } : null
+    });
+  } catch (_err) {
+    return undefined;
+  }
+}

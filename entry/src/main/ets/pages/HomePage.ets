@@ -254,8 +254,8 @@ struct HomePage {
   @State showPm25Sheet: boolean = false;
   @State showOnSheet: boolean = false;
   @State showExcludeSheet: boolean = false;
-  @State showFamilySheet: boolean = false;
-  @State showSortSheet: boolean = false;
+  @State showHomeSheet: boolean = false;
+  @State homeSheetKind: string = 'family';
   @State homeRefreshing: boolean = false;
   @State smartRefreshing: boolean = false;
   @State alertRefreshing: boolean = false;
@@ -2035,7 +2035,7 @@ struct HomePage {
     AppSettingsStore.setString('selectedHomeId', ALL_HOMES_ID);
     AppSettingsStore.setString('selectedHomeName', ALL_HOMES_NAME);
     this.homeSelectionVersion = this.homeSelectionVersion + 1;
-    this.showFamilySheet = false;
+    this.showHomeSheet = false;
   }
 
   private selectHomeFromSheet(home: XiaomiHome): void {
@@ -2044,7 +2044,7 @@ struct HomePage {
     AppSettingsStore.setString('selectedHomeId', home.homeId);
     AppSettingsStore.setString('selectedHomeName', home.name);
     this.homeSelectionVersion = this.homeSelectionVersion + 1;
-    this.showFamilySheet = false;
+    this.showHomeSheet = false;
   }
 
   private refreshInfoOnEnter(): void {
@@ -3421,40 +3421,27 @@ struct HomePage {
       }
 
       if (this.showHomeSearch || this.searchKeyword.length > 0) {
-        Row({ space: 10 }) {
-          SymbolGlyph($r('sys.symbol.magnifyingglass'))
-            .fontSize(16)
-            .fontColor([this.textSecondaryColor()])
-          TextInput({ text: this.searchKeyword, placeholder: '搜索设备名称、型号或房间' })
-            .id('homeSearch')
-            .layoutWeight(1)
-            .height(42)
-            .backgroundColor(Color.Transparent)
-            .padding(0)
-            .fontSize(14)
-            .placeholderFont({ size: 14 })
-            .fontColor(this.textPrimaryColor())
-            .placeholderColor(this.textSecondaryColor())
-            .caretColor(HwColor.primary)
-            .onChange((value: string) => {
-              this.searchKeyword = value;
-              this.updateFilteredDevices();
-            })
-          if (this.searchKeyword.length > 0) {
-            SymbolGlyph($r('sys.symbol.xmark_circle_fill'))
-              .fontSize(16)
-              .fontColor([this.textSecondaryColor()])
-              .onClick(() => {
-                this.searchKeyword = '';
-                this.updateFilteredDevices();
-              })
-          }
-        }
-        .width('100%')
-        .height(44)
-        .padding({ left: 16, right: 14 })
-        .borderRadius(16)
-        .backgroundColor(this.isDarkMode ? HwHomeCardDark : HwHomeCardLight)
+        Search({ value: this.searchKeyword, placeholder: '搜索设备名称、型号或房间' })
+          .id('homeSearch')
+          .width('100%')
+          .height(48)
+          .textFont({ size: 14 })
+          .placeholderFont({ size: 14 })
+          .fontColor(this.textPrimaryColor())
+          .placeholderColor(this.textSecondaryColor())
+          .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+          .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+          .border({
+            width: cardGlassBorderWidth(this.glassCardEnabled),
+            color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+          })
+          .borderRadius(24)
+          .clip(true)
+          .attributeModifier(pillMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode))
+          .onChange((value: string) => {
+            this.searchKeyword = value;
+            this.updateFilteredDevices();
+          })
       }
 
       if (this.loading) {
@@ -4239,6 +4226,15 @@ struct HomePage {
   }
 
   @Builder
+  homeSheetContent() {
+    if (this.homeSheetKind === 'sort') {
+      this.deviceSortSheet()
+    } else {
+      this.familySelectSheet()
+    }
+  }
+
+  @Builder
   familySelectSheet() {
     Column({ space: 0 }) {
       Row({ space: 12 }) {
@@ -4256,7 +4252,7 @@ struct HomePage {
           buttonSize: 36,
           iconSize: 18,
           onAction: () => {
-            this.showFamilySheet = false;
+            this.showHomeSheet = false;
           }
         })
       }
@@ -4348,7 +4344,7 @@ struct HomePage {
           buttonSize: 36,
           iconSize: 18,
           onAction: () => {
-            this.showSortSheet = false;
+            this.showHomeSheet = false;
           }
         })
       }
@@ -4407,7 +4403,7 @@ struct HomePage {
     })
     .onClick(() => {
       this.setDeviceSortMode(mode);
-      this.showSortSheet = false;
+      this.showHomeSheet = false;
     })
   }
 
@@ -5415,7 +5411,7 @@ struct HomePage {
                 isEnabled: true,
                 action: () => {
                   FeedbackLogService.recordOperation('UI', '打开选择家庭');
-                  this.showFamilySheet = true;
+                  this.homeSheetKind = 'family'; this.showHomeSheet = true;
                 }
               }
             },
@@ -5435,7 +5431,7 @@ struct HomePage {
                 icon: $r('sys.symbol.line_3_horizontal'),
                 isEnabled: true,
                 action: () => {
-                  this.showSortSheet = true;
+                  this.homeSheetKind = 'sort'; this.showHomeSheet = true;
                 }
               }
             }
@@ -5470,13 +5466,7 @@ struct HomePage {
         this.getUIContext().getFocusController().requestFocus('homeSearch');
       }, 50);
     })
-  .bindSheet($$this.showFamilySheet, this.familySelectSheet(), {
-      height: SheetSize.MEDIUM,
-      dragBar: true,
-            backgroundColor: MijiaSheetBackground,
-      showClose: false
-    })
-  .bindSheet($$this.showSortSheet, this.deviceSortSheet(), {
+  .bindSheet($$this.showHomeSheet, this.homeSheetContent(), {
       height: SheetSize.MEDIUM,
       dragBar: true,
       backgroundColor: MijiaSheetBackground,

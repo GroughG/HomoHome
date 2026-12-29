@@ -32,6 +32,7 @@ import {
   parseXiaomiScene,
   XiaomiDevice,
   XiaomiHome,
+  XiaomiRoom,
   XiaomiScene
 } from '../models/XiaomiHomeModels';
 import {
@@ -239,10 +240,22 @@ export class MijiaApiClient {
       const homeIdValue = home.homeId;
       const ownerId = home.uid;
       const devices = await this.getHomeDevices(homeIdValue, ownerId);
+      const roomByDid: Record<string, XiaomiRoom> = {};
+      for (let r = 0; r < home.roomList.length; r++) {
+        const room = home.roomList[r];
+        for (let k = 0; k < room.dids.length; k++) {
+          roomByDid[room.dids[k]] = room;
+        }
+      }
       for (let j = 0; j < devices.length; j++) {
         const device = devices[j];
         device.homeId = homeIdValue;
         device.homeName = home.name;
+        const room = roomByDid[device.did];
+        if (room !== undefined) {
+          device.roomId = room.roomId;
+          device.roomName = room.name;
+        }
         result[device.did] = device;
       }
     }

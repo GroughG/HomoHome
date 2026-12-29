@@ -212,12 +212,12 @@ struct AboutPage {
             .margin({ top: 18, bottom: 6 })
 
             Column({ space: 0 }) {
-              this.linkRow('上游开发者：VitoCoooper', 'https://github.com/VitoCoooper',
-                'https://github.com/VitoCoooper')
+              this.linkRow('开发者：GroughG', 'https://github.com/GroughG',
+                'https://github.com/GroughG')
               Divider()
                 .color(this.isDarkMode ? '#26303B' : '#EFF2F6')
                 .margin({ left: HwSpace.lg, right: HwSpace.lg })
-              this.linkRow('代码上游（GitHub）', 'VitoCoooper/Zhiju-Harmony',
+              this.linkRow('上游开发者：VitoCoooper', 'VitoCoooper/Zhiju-Harmony',
                 'https://github.com/VitoCoooper/Zhiju-Harmony')
             }
             .width('100%')

@@ -35,6 +35,7 @@ import {
   cardGlassBorderColor,
   cardGlassBorderWidth,
   cardMaterialModifier,
+  pillMaterialModifier,
   surfaceCardBackground
 } from '../utils/SystemMaterial';
 import { IconCircleButton } from '../components/IconCircleButton';
@@ -855,6 +856,8 @@ struct RoomsPage {
               .fontColor(HwColor.textPrimary)
               .selectedOptionFontColor(HwColor.textPrimary)
               .optionFontColor(HwColor.textPrimary)
+              .showDefaultSelectedIcon(true)
+              .showInSubWindow(true)
               .width('100%')
               .onSelect((index: number, value?: string) => {
                 this.selectedHomeIndex = index;
@@ -977,6 +980,21 @@ struct RoomsPage {
               if (this.rooms.length > 0) {
                 Search({ value: this.searchKeyword, placeholder: '搜索房间、楼层、家庭或设备' })
                   .id('roomSearch')
+                  .width('100%')
+                  .height(48)
+                  .textFont({ size: 14 })
+                  .placeholderFont({ size: 14 })
+                  .fontColor(HwColor.textPrimary)
+                  .placeholderColor(HwColor.textSecondary)
+                  .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+                  .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+                  .border({
+                    width: cardGlassBorderWidth(this.glassCardEnabled),
+                    color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+                  })
+                  .borderRadius(24)
+                  .clip(true)
+                  .attributeModifier(pillMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode))
                   .keyboardShortcut('F', [ModifierKey.CTRL], () => {
                     this.getUIContext().getFocusController().requestFocus('roomSearch');
                   })

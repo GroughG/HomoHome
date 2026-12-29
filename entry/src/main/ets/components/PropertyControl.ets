@@ -31,6 +31,7 @@ import { HwColor, HwRadius, HwSpace, MijiaOverviewCard, MijiaOverviewCardPressed
 import { isCelsiusUnit, celsiusToFahrenheit, fahrenheitToCelsius } from '../utils/TemperatureDisplay';
 import { IconCircleButton } from './IconCircleButton';
 import { Haptic } from '../utils/Haptic';
+import { SymbolGlyphModifier } from '@kit.ArkUI';
 import {
   buildCardSystemMaterial,
   cardBlurStyle,
@@ -337,23 +338,18 @@ export struct PropertyControl {
 
   @Builder
   deviceSwitch() {
-    if (this.control.readable && switchState(this.value) !== undefined) {
-      Toggle({ type: ToggleType.Switch, isOn: switchState(this.value) === true })
-        .width(44)
-        .height(26)
-        .responseRegion({ x: -4, y: -9, width: 52, height: 44 })
-        .selectedColor(HwColor.primary)
-        .enabled(this.control.writable && !this.busy)
-        .accessibilityText(this.control.label)
-        .onChange((on: boolean) => {
-          if (switchState(this.value) !== on) this.onChanged(on);
-        })
-    } else {
-      Row() {
-        this.switchChoices()
-      }
-      .width(108)
-    }
+    Toggle({ type: ToggleType.Switch, isOn: switchState(this.value) === true })
+      .width(52)
+      .height(30)
+      .responseRegion({ x: -6, y: -8, width: 64, height: 46 })
+      .selectedColor(HwColor.primary)
+      .enabled(this.control.writable && !this.busy)
+      .accessibilityText(this.control.label)
+      .onChange((on: boolean) => {
+        if (switchState(this.value) !== on) {
+          this.onChanged(on);
+        }
+      })
   }
 
   @Builder
@@ -387,6 +383,67 @@ export struct PropertyControl {
     .enabled(this.control.writable)
   }
 
+  private isColorTempSlider(): boolean {
+    const label = this.control.label.toLowerCase();
+    const unit = this.control.unit.trim().toLowerCase();
+    return unit === 'k' || label.includes('色温') || label.includes('color-temp') || label.includes('color temperature');
+  }
+
+  private toHex2(value: number): string {
+    const v = Math.max(0, Math.min(255, Math.round(value)));
+    return v < 16 ? '0' + v.toString(16) : v.toString(16);
+  }
+
+  private mixHexColor(from: string, to: string, t: number): string {
+    const ratio = Math.max(0, Math.min(1, t));
+    const a = parseInt(from.substring(1), 16);
+    const b = parseInt(to.substring(1), 16);
+    const r = ((a >> 16) & 255) + ((((b >> 16) & 255) - ((a >> 16) & 255)) * ratio);
+    const g = ((a >> 8) & 255) + ((((b >> 8) & 255) - ((a >> 8) & 255)) * ratio);
+    const bl = (a & 255) + (((b & 255) - (a & 255)) * ratio);
+    return '#' + this.toHex2(r) + this.toHex2(g) + this.toHex2(bl);
+  }
+
+  private colorTempRatio(): number {
+    const min = this.control.min;
+    const max = this.control.max;
+    if (max <= min) return 0.5;
+    const raw = this.sliderPreview !== undefined ? this.sliderPreview :
+      (this.hasValue() ? this.numberOf(this.value) : (min + max) / 2);
+    return Math.max(0, Math.min(1, (raw - min) / (max - min)));
+  }
+
+  private colorTempColorAt(ratio: number): string {
+    const t = Math.max(0, Math.min(1, ratio));
+    if (t <= 0.5) {
+      return this.mixHexColor('#FFC46B', '#FFF4E0', t * 2);
+    }
+    return this.mixHexColor('#FFF4E0', '#B8DCFF', (t - 0.5) * 2);
+  }
+
+  private sliderTrackColor(): ResourceColor | LinearGradient {
+    if (this.isColorTempSlider()) {
+      return new LinearGradient([
+        { color: '#FFC46B', offset: 0.0 },
+        { color: '#FFF4E0', offset: 0.5 },
+        { color: '#B8DCFF', offset: 1.0 }
+      ]);
+    }
+    return this.isDarkMode ? '#293545' : '#E5EDF5';
+  }
+
+  private sliderSelectedColor(): ResourceColor | LinearGradient {
+    if (this.isColorTempSlider()) {
+      const ratio = this.colorTempRatio();
+      return new LinearGradient([
+        { color: '#FFC46B', offset: 0.0 },
+        { color: this.colorTempColorAt(ratio * 0.5), offset: 0.5 },
+        { color: this.colorTempColorAt(ratio), offset: 1.0 }
+      ]);
+    }
+    return HwColor.primary;
+  }
+
   // 滑块：数值 + 沉浸光感粒子滑块
   @Builder
   compactSlider() {
@@ -406,13 +463,13 @@ export struct PropertyControl {
       })
         .width('100%')
         .height(36)
-        .trackThickness(36)
-        .trackBorderRadius(18)
-        .selectedBorderRadius(18)
-        .trackColor(this.isDarkMode ? '#293545' : '#E5EDF5')
-        .selectedColor(HwColor.primary)
+        .trackThickness(24)
+        .trackBorderRadius(12)
+        .selectedBorderRadius(12)
+        .trackColor(this.sliderTrackColor())
+        .selectedColor(this.sliderSelectedColor())
         .blockColor('#FFFFFF')
-        .blockSize({ width: 28, height: 28 })
+        .blockSize({ width: 32, height: 32 })
         .blockBorderColor('#1F0A59F7')
         .blockBorderWidth(1)
         .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK)
@@ -444,13 +501,13 @@ export struct PropertyControl {
       })
         .width('100%')
         .height(36)
-        .trackThickness(36)
-        .trackBorderRadius(18)
-        .selectedBorderRadius(18)
-        .trackColor(this.isDarkMode ? '#293545' : '#E5EDF5')
-        .selectedColor(HwColor.primary)
+        .trackThickness(24)
+        .trackBorderRadius(12)
+        .selectedBorderRadius(12)
+        .trackColor(this.sliderTrackColor())
+        .selectedColor(this.sliderSelectedColor())
         .blockColor('#FFFFFF')
-        .blockSize({ width: 28, height: 28 })
+        .blockSize({ width: 32, height: 32 })
         .blockBorderColor('#1F0A59F7')
         .blockBorderWidth(1)
         .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK)
@@ -603,29 +660,107 @@ export struct PropertyControl {
   }
 
   // 枚举选择：2~4 项短标签渲染为鸿蒙分段胶囊控制器（带档位指示条/模式色点），多项渲染为整齐圆角选项网格
+  private isMotorControl(): boolean {
+    return this.control.label.includes('电机');
+  }
+
+  private selectOptionItems(): SelectOption[] {
+    const items: SelectOption[] = [];
+    for (let i = 0; i < this.control.options.length; i++) {
+      items.push({ value: this.control.options[i] });
+    }
+    return items;
+  }
+
+  private isOptionSelected(index: number): boolean {
+    const target = this.control.optionValues[index];
+    if (this.value === target) return true;
+    if (this.value === undefined || this.value === null || target === undefined || target === null) return false;
+    return String(this.value) === String(target);
+  }
+
+  private selectedOptionIndex(): number {
+    for (let i = 0; i < this.control.optionValues.length; i++) {
+      if (this.isOptionSelected(i)) return i;
+    }
+    return 0;
+  }
+
+  private selectedOptionLabel(): string {
+    const idx = this.selectedOptionIndex();
+    if (idx >= 0 && idx < this.control.options.length) return this.control.options[idx];
+    return this.control.options.length > 0 ? this.control.options[0] : '';
+  }
+
   @Builder
   compactSelect() {
+    if (this.isMotorControl()) {
+      this.compactSelectButtons()
+    } else {
+      Row({ space: 4 }) {
+        Text(this.selectedOptionLabel())
+          .fontSize(15)
+          .fontColor(HwColor.textSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(14)
+          .fontColor([HwColor.textSecondary])
+      }
+      .height(36)
+      .padding({ left: 4, right: 4 })
+      .alignItems(VerticalAlign.Center)
+      .constraintSize({ maxWidth: '62%' })
+      .enabled(this.control.writable)
+      .opacity(this.control.writable ? 1 : 0.45)
+      .bindMenu(this.selectMenu)
+    }
+  }
+
+  @Builder
+  selectMenu() {
+    Menu() {
+      ForEach(this.control.options, (option: string, index?: number) => {
+        MenuItem({
+          content: option,
+          labelInfo: this.isOptionSelected(index ?? 0) ? '✓' : ''
+        })
+          .selected(this.isOptionSelected(index ?? 0))
+          .contentFontColor(this.isOptionSelected(index ?? 0) ? HwColor.primary : HwColor.textPrimary)
+          .onClick(() => {
+            const next = this.control.optionValues[index ?? 0];
+            if (next !== undefined && this.value !== next) {
+              Haptic.soft();
+              this.onChanged(next);
+            }
+          })
+      }, (option: string, index?: number) => `${index ?? 0}_${option}`)
+    }
+  }
+
+  @Builder
+  compactSelectButtons() {
     if (this.isSegmentedEligible()) {
       Row({ space: 4 }) {
         ForEach(this.control.options, (option: string, index?: number) => {
           Row({ space: 5 }) {
             if (this.isLevelOptionSet()) {
               this.levelBars(index ?? 0, this.control.options.length,
-                this.value === this.control.optionValues[index ?? 0])
+                this.isOptionSelected(index ?? 0))
             } else {
               Circle()
                 .width(6)
                 .height(6)
-                .fill(this.value === this.control.optionValues[index ?? 0]
+                .fill(this.isOptionSelected(index ?? 0)
                   ? this.optionAccentColor(option)
                   : (this.isDarkMode ? '#4A5A6D' : '#C2CEDB'))
             }
             Text(option)
               .fontFamily(this.appFontFamily(option))
-              .fontWeight(this.value === this.control.optionValues[index ?? 0]
+              .fontWeight(this.isOptionSelected(index ?? 0)
                 ? FontWeight.Medium : this.appFontWeight())
               .fontSize(14)
-              .fontColor(this.value === this.control.optionValues[index ?? 0]
+              .fontColor(this.isOptionSelected(index ?? 0)
                 ? HwColor.primary : HwColor.textSecondary)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -636,15 +771,15 @@ export struct PropertyControl {
           .alignItems(VerticalAlign.Center)
           .padding({ left: 6, right: 6 })
           .borderRadius(12)
-          .backgroundColor(this.value === this.control.optionValues[index ?? 0]
+          .backgroundColor(this.isOptionSelected(index ?? 0)
             ? (this.isDarkMode ? '#2A3848' : '#FFFFFF')
             : Color.Transparent)
-          .shadow(this.value === this.control.optionValues[index ?? 0]
+          .shadow(this.isOptionSelected(index ?? 0)
             ? { radius: 8, color: this.isDarkMode ? '#38000000' : '#14000000', offsetX: 0, offsetY: 2 }
             : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
           .animation({ duration: 180, curve: Curve.EaseOut })
           .enabled(this.control.writable)
-          .accessibilityText(option + (this.value === this.control.optionValues[index ?? 0] ? '，已选择' : ''))
+          .accessibilityText(option + (this.isOptionSelected(index ?? 0) ? '，已选择' : ''))
           .onClick(() => {
             if (this.value !== this.control.optionValues[index ?? 0]) {
               Haptic.soft();
@@ -665,7 +800,7 @@ export struct PropertyControl {
       }) {
         ForEach(this.control.options, (option: string, index?: number) => {
           Row({ space: 6 }) {
-            if (this.value === this.control.optionValues[index ?? 0]) {
+            if (this.isOptionSelected(index ?? 0)) {
               Circle()
                 .width(6)
                 .height(6)
@@ -673,10 +808,10 @@ export struct PropertyControl {
             }
             Text(option)
               .fontFamily(this.appFontFamily(option))
-              .fontWeight(this.value === this.control.optionValues[index ?? 0]
+              .fontWeight(this.isOptionSelected(index ?? 0)
                 ? FontWeight.Medium : this.appFontWeight())
               .fontSize(14)
-              .fontColor(this.value === this.control.optionValues[index ?? 0]
+              .fontColor(this.isOptionSelected(index ?? 0)
                 ? HwColor.primary : HwColor.textPrimary)
               .wordBreak(WordBreak.BREAK_ALL)
               .textAlign(TextAlign.Center)
@@ -686,18 +821,18 @@ export struct PropertyControl {
           .constraintSize({ maxWidth: '100%', minWidth: 72, minHeight: 38 })
           .padding({ left: 14, right: 14, top: 7, bottom: 7 })
           .borderRadius(13)
-          .backgroundColor(this.value === this.control.optionValues[index ?? 0]
+          .backgroundColor(this.isOptionSelected(index ?? 0)
             ? HwColor.accentFill : (this.isDarkMode ? '#222C37' : '#F0F4F8'))
           .border({
             width: 1,
-            color: this.value === this.control.optionValues[index ?? 0]
+            color: this.isOptionSelected(index ?? 0)
               ? (this.isDarkMode ? '#5538BDF8' : '#400A59F7')
               : Color.Transparent
           })
           .margin({ right: 8, bottom: 8 })
           .animation({ duration: 160, curve: Curve.EaseOut })
           .enabled(this.control.writable)
-          .accessibilityText(option + (this.value === this.control.optionValues[index ?? 0] ? '，已选择' : ''))
+          .accessibilityText(option + (this.isOptionSelected(index ?? 0) ? '，已选择' : ''))
           .onClick(() => {
             if (this.value !== this.control.optionValues[index ?? 0]) {
               Haptic.soft();
@@ -809,6 +944,8 @@ export struct PropertyControl {
           .fontSize(this.hasValue() || this.sliderPreview !== undefined ? 16 : 13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.hasValue() || this.sliderPreview !== undefined ? this.wideValueColor() : HwColor.textSecondary)
+      } else if (this.control.type === CapabilityControlType.SELECT) {
+        this.compactSelect()
       } else if (this.nativeSurface && this.control.type === CapabilityControlType.TOGGLE) {
         this.deviceSwitch()
       } else if (this.nativeSurface && this.control.type === CapabilityControlType.READOUT) {
@@ -824,7 +961,7 @@ export struct PropertyControl {
     .width('100%')
 
     if (!this.nativeSurface && this.control.type === CapabilityControlType.TOGGLE) {
-      this.switchChoices()
+      this.deviceSwitch()
     }
 
     if (this.control.type === CapabilityControlType.SLIDER) {
@@ -836,14 +973,14 @@ export struct PropertyControl {
         style: SliderStyle.InSet
       })
         .width('100%')
-        .height(42)
-        .trackThickness(42)
-        .trackBorderRadius(21)
-        .selectedBorderRadius(21)
-        .trackColor(this.isDarkMode ? '#293545' : '#E5EDF5')
-        .selectedColor(HwColor.primary)
+        .height(36)
+        .trackThickness(24)
+        .trackBorderRadius(12)
+        .selectedBorderRadius(12)
+        .trackColor(this.sliderTrackColor())
+        .selectedColor(this.sliderSelectedColor())
         .blockColor('#FFFFFF')
-        .blockSize({ width: 34, height: 34 })
+        .blockSize({ width: 32, height: 32 })
         .blockBorderColor('#1F0A59F7')
         .blockBorderWidth(1)
         .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK)
@@ -884,14 +1021,14 @@ export struct PropertyControl {
             style: SliderStyle.InSet
           })
             .width('100%')
-            .height(42)
-            .trackThickness(42)
-            .trackBorderRadius(21)
-            .selectedBorderRadius(21)
-            .trackColor(this.isDarkMode ? '#293545' : '#E5EDF5')
-            .selectedColor(HwColor.primary)
+            .height(36)
+            .trackThickness(24)
+            .trackBorderRadius(12)
+            .selectedBorderRadius(12)
+            .trackColor(this.sliderTrackColor())
+            .selectedColor(this.sliderSelectedColor())
             .blockColor('#FFFFFF')
-            .blockSize({ width: 34, height: 34 })
+            .blockSize({ width: 32, height: 32 })
             .blockBorderColor('#1F0A59F7')
             .blockBorderWidth(1)
             .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK)
@@ -918,10 +1055,6 @@ export struct PropertyControl {
 
     if (this.control.type === CapabilityControlType.TEXT) {
       this.textEditor()
-    }
-
-    if (this.control.type === CapabilityControlType.SELECT) {
-      this.compactSelect()
     }
 
     if (!this.nativeSurface && this.control.type === CapabilityControlType.READOUT) {
