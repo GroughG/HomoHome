@@ -23,7 +23,7 @@
 
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
 import { gradientBlurStyle } from '../utils/NavTitleBar';
-import { LengthMetrics, uiAppearance } from '@kit.ArkUI';
+import { uiAppearance } from '@kit.ArkUI';
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
@@ -32,9 +32,6 @@ import { HwColor, HwRadius, HwSpace, MijiaOverviewCardText, MijiaOverviewCardVal
 import { loadCustomFonts, resolveAppFontFamily } from '../utils/CustomFonts';
 import { IconCircleButton } from '../components/IconCircleButton';
 import { AppBackground, WALLPAPER_PRESETS, WallpaperPresetOption } from '../components/AppBackground';
-import { HOME_LAYOUTS, saveHomeWallpaper } from '../storage/HomeWallpaperStore';
-import { HOME_WALLPAPERS, HomeWallpaperOption } from '../utils/HomeWallpaper';
-import { layoutTitle } from '../utils/HomeLayout';
 import { AppSettingsStore } from '../storage/AppSettingsStore';
 import { FeedbackLogService } from '../services/FeedbackLogService';
 import { Haptic } from '../utils/Haptic';
@@ -68,13 +65,6 @@ struct AppearanceSettingsPage {
   @StorageLink('fontSizeValue') fontSizeValue: number = 16;
   @StorageLink('fontWeightMode') fontWeightMode: string = 'system';
   @StorageLink('fontWeightValue') fontWeightValue: number = 400;
-  @StorageProp('homeWallpapers') homeWallpapers: Record<string, string> = {};
-  @State private editingLayout: string = 'classic';
-  @StorageProp('homeLayout') @Watch('syncEditingLayout') homeLayout: string = 'classic';
-
-  private syncEditingLayout(): void {
-    this.editingLayout = this.homeLayout;
-  }
   @StorageLink('cardsFromTop') cardsFromTop: boolean = true;
   @StorageLink('glassCardEnabled') glassCardEnabled: boolean = true;
   @StorageLink('immersiveLightEnabled') immersiveLightEnabled: boolean = true;
@@ -89,7 +79,6 @@ struct AppearanceSettingsPage {
 
   aboutToAppear(): void {
     FeedbackLogService.setCurrentPage('外观设置页');
-    this.editingLayout = this.homeLayout;
     this.loadCustomFonts();
     this.refreshAvailableFonts();
     this.applyFontSizeScale();
@@ -281,74 +270,6 @@ struct AppearanceSettingsPage {
       .fontColor(HwColor.textSecondary)
       .width('100%')
       .padding({ left: 6, top: 6 })
-  }
-
-  @Builder
-  homeWallpaperTile(preset: HomeWallpaperOption) {
-    Stack({ alignContent: Alignment.BottomStart }) {
-      if (preset.image) {
-        Image(this.isDarkMode && preset.night ? preset.night : preset.image).width('100%').height('100%').objectFit(ImageFit.Cover).accessibilityLevel('no')
-      } else {
-        Column().width('100%').height('100%')
-          .linearGradient({ angle: 145, colors: [['#648FB5', 0], ['#365777', 1]] })
-        SymbolGlyph($r('sys.symbol.arrow_counterclockwise')).fontSize(18).fontColor([Color.White])
-          .position({ x: 10, y: 10 })
-      }
-      Text(preset.title)
-        .width('100%').fontSize(12).fontColor(Color.White).fontWeight(FontWeight.Medium)
-        .padding({ left: 9, top: 16, bottom: 7 })
-        .linearGradient({ angle: 180, colors: [['#00051624', 0], ['#BA051624', 1]] })
-      if ((this.homeWallpapers[this.editingLayout] || '') === preset.id) {
-        Stack() {
-          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(11).fontColor([Color.White])
-        }.width(19).height(19).borderRadius(10).backgroundColor('#008AF2')
-        .position({ x: '100%', y: 6 }).markAnchor({ x: 25, y: 0 })
-      }
-    }
-    .width('31.6%').aspectRatio(1.36).borderRadius(12).clip(true)
-    .border({ width: 2, color: (this.homeWallpapers[this.editingLayout] || '') === preset.id ?
-      HwColor.primary : Color.Transparent })
-    .accessibilityText(preset.title + ((this.homeWallpapers[this.editingLayout] || '') === preset.id ? '，已选' : ''))
-    .onClick(() => {
-      Haptic.soft();
-      saveHomeWallpaper(this.getUIContext().getHostContext()!.filesDir, this.editingLayout, preset.id);
-      this.backgroundMessage = '';
-    })
-  }
-
-  @Builder
-  homeWallpaperCard() {
-    Column({ space: 12 }) {
-      Row({ space: 3 }) {
-        ForEach(HOME_LAYOUTS, (layout: string) => {
-          Text(layoutTitle(layout)).layoutWeight(1).height(36)
-            .fontSize(14).textAlign(TextAlign.Center).maxLines(1)
-            .fontColor(this.editingLayout === layout ? HwColor.accentText : HwColor.textSecondary)
-            .fontWeight(this.editingLayout === layout ? FontWeight.Medium : FontWeight.Normal)
-            .borderRadius(10).backgroundColor(this.editingLayout === layout ? HwColor.surface : Color.Transparent)
-            .onClick(() => { this.editingLayout = layout; })
-        }, (layout: string) => layout)
-      }.width('100%').padding(3).borderRadius(12).backgroundColor(this.isDarkMode ? '#36000000' : '#0B1C4165')
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, space: { cross: LengthMetrics.vp(7) } }) {
-        ForEach(HOME_WALLPAPERS, (preset: HomeWallpaperOption) => {
-          this.homeWallpaperTile(preset)
-        }, (preset: HomeWallpaperOption) => preset.id || 'default')
-      }.width('100%')
-      Button() {
-        Row({ space: 8 }) {
-          if (this.homeWallpapers[this.editingLayout]?.startsWith('file://')) {
-            Image(this.homeWallpapers[this.editingLayout]).width(32).height(26).objectFit(ImageFit.Cover).borderRadius(5)
-            Text('更换照片').fontSize(14).fontColor(HwColor.accentText)
-          } else {
-            Image($r('app.media.ic_settings_wallpaper')).width(17).height(17).objectFit(ImageFit.Contain)
-            Text('从相册选图').fontSize(14).fontColor(HwColor.accentText)
-          }
-        }
-      }.width('100%').height(44).borderRadius(12).backgroundColor(HwColor.accentFill)
-      .onClick(() => this.pickBackgroundImage(this.editingLayout))
-    }
-    .width('100%').padding(14).borderRadius(HwRadius.card)
-    .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
   }
 
   @Builder
@@ -802,22 +723,6 @@ struct AppearanceSettingsPage {
               this.themeOption('始终深色', ConfigurationConstant.ColorMode.COLOR_MODE_DARK)
             }.width('100%').padding(4).borderRadius(HwRadius.card)
             .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
-
-            Row({ space: 8 }) {
-              Text('首页布局')
-                .fontFamily(this.appFontFamily('首页布局'))
-                .fontSize(16).fontColor(HwColor.textPrimary).layoutWeight(1)
-              Text(layoutTitle(this.homeLayout)).fontSize(14).fontColor(HwColor.textSecondary)
-              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([HwColor.textSecondary])
-            }
-            .width('100%').padding(HwSpace.lg).borderRadius(HwRadius.card)
-            .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
-            .onClick(() => {
-              this.getUIContext().getRouter().pushUrl({ url: 'pages/HomeLayoutPage' });
-            })
-
-            this.sectionTitle('首页背景')
-            this.homeWallpaperCard()
 
             this.sectionTitle('应用背景')
             this.backgroundStudioCard()

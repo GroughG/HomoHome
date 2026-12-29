@@ -31,8 +31,6 @@ import { xiaoyiActionService, XiaoyiActionResult } from '../services/XiaoyiActio
 import { DeviceNotificationService } from '../services/DeviceNotificationService';
 import { xiaomiDataService } from '../services/XiaomiDataService';
 import { FeedbackLogService } from '../services/FeedbackLogService';
-import { loadHomeWallpapers } from '../storage/HomeWallpaperStore';
-import { validLayout } from '../utils/HomeLayout';
 import { AppSettingsStore } from '../storage/AppSettingsStore';
 import { WidgetSyncService } from '../services/WidgetSyncService';
 import { holdingHandService } from '../services/HoldingHandService';
@@ -135,8 +133,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('smartHoldingEnabled', smartHoldingEnabled);
     AppStorage.setOrCreate('holdingHandSide', 'right');
     AppStorage.setOrCreate('holdingHandStatusText', smartHoldingEnabled ? '自动识别中' : '已关闭');
-    loadHomeWallpapers(this.context.filesDir);
-    AppStorage.setOrCreate('homeLayout', validLayout(AppSettingsStore.getString('homeLayout', 'classic')));
+    AppStorage.setOrCreate('homeWallpapers', {});
+    AppStorage.setOrCreate('homeLayout', 'classic');
     AppStorage.setOrCreate('tankLargeCard', AppSettingsStore.getBoolean('tankLargeCard', false));
     AppStorage.setOrCreate('cardsFromTop', cardsFromTop);
     AppStorage.setOrCreate('homeSmoothSwitch', homeSmoothSwitch);

@@ -5439,69 +5439,17 @@ struct HomePage {
   @Builder
   homePane() {
     Stack({ alignContent: Alignment.Top }) {
-      if (this.homeWallpapers[this.homeLayout] && !this.isWearable && (this.homeLayout === 'classic' || this.isWideScreen)) {
-        Image(wallpaperSource(this.homeWallpapers[this.homeLayout], this.homeLayout, this.isDarkMode))
-          .width('100%').height('100%').objectFit(ImageFit.Cover).accessibilityLevel('no')
-        Column().width('100%').height('100%')
-          .linearGradient({ angle: 180, colors: this.isDarkMode
-            ? [['#9E05111D', 0], ['#5905111D', 0.34], ['#B405111D', 1]]
-            : [['#92051221', 0], ['#63051221', 0.2], ['#16051221', 0.44], ['#60E8F2FF', 1]] })
-      } else if (this.homeLayout !== 'classic' && !this.isWearable) {
-        if (!this.hasCustomBackground() || this.homeLayout === 'scenes') {
-          Column().width('100%').height('100%')
-            .backgroundColor(this.isDarkMode ? '#020E1C' : HwColor.surface)
-        }
-        if (!this.isWideScreen) {
-          if (this.homeLayout === 'scenes') {
-            Stack({ alignContent: Alignment.Top }) {
-              Image(wallpaperSource(this.homeWallpapers['scenes'], 'scenes', this.isDarkMode))
-                .width('100%').height('100%').objectFit(ImageFit.Cover).accessibilityLevel('no')
-              Column().width('100%').height('100%')
-                .linearGradient({ angle: 180, colors: this.isDarkMode
-                  ? [['#66020E1C', 0], ['#44020E1C', 0.45], ['#020E1C', 1]]
-                  : [['#850B253D', 0], ['#550B253D', 0.32], ['#DBF5F8FC', 0.65], [HwColor.surface, 1]] })
-            }
-            .width('100%').height(this.statusBarHeight + 150).clip(true)
-          } else {
-            Image(wallpaperSource(this.homeWallpapers['rooms'], 'rooms', this.isDarkMode))
-              .width('100%').height(this.homeHeaderHeight() - 48).objectFit(ImageFit.Cover).accessibilityLevel('no')
-            Column().width('100%').height(this.homeHeaderHeight() - 48)
-              .linearGradient({ angle: 180, colors: this.isDarkMode && this.homeWallpapers['rooms']?.startsWith('file://')
-                ? [['#AA071420', 0], ['#55071420', 0.46], ['#BB071420', 1]] : this.homeWallpapers['rooms']
-                ? [['#88071420', 0], ['#10071420', 0.46], ['#A4071420', 1]]
-                : [['#44071420', 0], ['#00071420', 0.43], ['#87071420', 1]] })
-          }
-        }
-      } else if (!this.hasCustomBackground()) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .linearGradient({
-            angle: 180,
-            colors: this.isDarkMode
-              ? [['#0E1E30', 0.0], ['#14283F', 0.42], ['#11161C', 1.0]]
-              : [['#376E9D', 0.0], ['#9AC6E5', 0.27], ['#E5F0F8', 0.55], ['#F5F7FA', 1.0]]
-          })
-      }
       Column() {
-        if (this.useCustomHomeHeader()) {
-          Blank().height(this.homeHeaderHeight())
-        }
         Refresh({ refreshing: $$this.homeRefreshing, builder: this.homeRefreshHeader() }) {
           Scroll(this.homeScroller) {
             Column() {
-              if (!this.isWearable && !this.isWideScreen && !this.useCustomHomeHeader()) {
+              if (!this.isWearable && !this.isWideScreen) {
                 Blank().height(this.tabHeaderHeight())
               }
               this.homeTabContent()
             }
             .width('100%')
           }
-          .onDidScroll(() => {
-            if (this.homeLayout === 'scenes') {
-              this.sceneFilterOffset = Math.max(0, this.homeScroller.currentOffset().yOffset - this.sceneFilterTop);
-            }
-          })
           .width('100%')
           .height('100%')
           .align(this.cardsFromTop ? Alignment.Top : Alignment.Center)
@@ -5510,7 +5458,7 @@ struct HomePage {
         }
         .width('100%')
         .layoutWeight(1)
-        .refreshOffset(this.isWearable || this.isWideScreen || this.useCustomHomeHeader() ? 48 : this.tabHeaderHeight() + 48)
+        .refreshOffset(this.isWearable || this.isWideScreen ? 48 : this.tabHeaderHeight() + 48)
         .onRefreshing(() => {
           this.handleHomePullRefresh();
         })
@@ -5520,9 +5468,6 @@ struct HomePage {
       }
       .width('100%')
       .height('100%')
-      if (this.useCustomHomeHeader()) {
-        this.homeHeader()
-      }
     }
     .width('100%')
     .height('100%')
@@ -5930,7 +5875,7 @@ struct HomePage {
       }
     })
     .titleMode(HdsNavigationTitleMode.MINI)
-    .hideTitleBar(this.isWearable || (this.activeTab === 0 && this.useCustomHomeHeader()))
+    .hideTitleBar(this.isWearable)
     .hideBackButton(true)
     .hideToolBar(true, true)
     .bindToScrollable([this.homeScroller, this.smartScroller, this.alertScroller, this.mineScroller])
