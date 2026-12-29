@@ -22,6 +22,7 @@
  */
 
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { widgetParams, widgetTab } from '../utils/WidgetAction';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { uiAppearance, window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -30,6 +31,8 @@ import { xiaoyiActionService, XiaoyiActionResult } from '../services/XiaoyiActio
 import { DeviceNotificationService } from '../services/DeviceNotificationService';
 import { xiaomiDataService } from '../services/XiaomiDataService';
 import { FeedbackLogService } from '../services/FeedbackLogService';
+import { loadHomeWallpapers } from '../storage/HomeWallpaperStore';
+import { validLayout } from '../utils/HomeLayout';
 import { AppSettingsStore } from '../storage/AppSettingsStore';
 import { WidgetSyncService } from '../services/WidgetSyncService';
 import { holdingHandService } from '../services/HoldingHandService';
@@ -132,15 +135,18 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('smartHoldingEnabled', smartHoldingEnabled);
     AppStorage.setOrCreate('holdingHandSide', 'right');
     AppStorage.setOrCreate('holdingHandStatusText', smartHoldingEnabled ? '自动识别中' : '已关闭');
+    loadHomeWallpapers(this.context.filesDir);
+    AppStorage.setOrCreate('homeLayout', validLayout(AppSettingsStore.getString('homeLayout', 'classic')));
+    AppStorage.setOrCreate('tankLargeCard', AppSettingsStore.getBoolean('tankLargeCard', false));
     AppStorage.setOrCreate('cardsFromTop', cardsFromTop);
     AppStorage.setOrCreate('homeSmoothSwitch', homeSmoothSwitch);
     AppStorage.setOrCreate('customFonts', customFonts);
     try {
-      this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+      this.context.getApplicationContext().setColorMode(
+        AppSettingsStore.getNumber('themeMode', ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET));
     } catch (_err) {
     }
-    const isSystemDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-    applyAppTheme(isSystemDark);
+    this.syncSystemTheme();
     const fontSizeScaleMode = AppStorage.get<string>('fontSizeMode') as string;
     const fontSizeScaleValue = AppStorage.get<number>('fontSizeValue') as number;
     let fontSizeScale: number = 1;
@@ -162,8 +168,6 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('is2in1', is2in1);
     AppStorage.setOrCreate('isWearable', isWearable);
     AppStorage.setOrCreate('homeSelectionVersion', 0);
-    // 深色模式自动跟随系统浅色/深色外观
-    AppStorage.setOrCreate('isDarkMode', isSystemDark);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     FeedbackLogService.recordOperation('SYSTEM', '应用启动 onCreate');
     const notificationService = new DeviceNotificationService(xiaomiDataService.getEventBus());
@@ -214,24 +218,14 @@ export default class EntryAbility extends UIAbility {
       if (params === undefined) {
         return;
       }
-      const raw: Object | undefined = params['deviceDid'];
-      if (typeof raw === 'string' && (raw as string).length > 0) {
-        AppStorage.setOrCreate('pendingDeviceDetailDid', raw as string);
+      const card = widgetParams(params);
+      const did = card['deviceDid'];
+      if (typeof did === 'string' && did.length) {
+        AppStorage.setOrCreate('pendingDeviceDetailDid', did);
         return;
       }
-      // 桌面卡片 router 动作会把 params 序列化成字符串放在 parameters['params']
-      const cardParamsRaw: Object | undefined = params['params'];
-      if (typeof cardParamsRaw === 'string' && (cardParamsRaw as string).length > 0) {
-        const parsed = JSON.parse(cardParamsRaw as string) as Record<string, Object>;
-        const cardDid: Object | undefined = parsed['deviceDid'];
-        if (typeof cardDid === 'string' && (cardDid as string).length > 0) {
-          AppStorage.setOrCreate('pendingDeviceDetailDid', cardDid as string);
-        }
-        const cardTab: Object | undefined = parsed['openTab'];
-        if (typeof cardTab === 'number' && (cardTab as number) >= 0) {
-          AppStorage.setOrCreate('pendingHomeTab', cardTab as number);
-        }
-      }
+      const tab = widgetTab(card);
+      if (tab >= 0) AppStorage.setOrCreate('pendingHomeTab', tab);
     } catch (_err) {
     }
   }
@@ -264,15 +258,7 @@ export default class EntryAbility extends UIAbility {
     mainWindow.setWindowLayoutFullScreen(true).catch((err: Error) => {
       hilog.error(DOMAIN, 'testTag', 'setWindowLayoutFullScreen failed, %{public}s', err.message);
     });
-    const isDarkTheme = AppStorage.get<boolean>('isDarkMode') === true;
-    mainWindow.setWindowSystemBarProperties({
-      statusBarColor: '#00000000',
-      navigationBarColor: '#00000000',
-      statusBarContentColor: isDarkTheme ? '#FFFFFF' : '#181C24',
-      navigationBarContentColor: isDarkTheme ? '#FFFFFF' : '#181C24'
-    }).catch((err: Error) => {
-      hilog.error(DOMAIN, 'testTag', 'setWindowSystemBarProperties failed, %{public}s', err.message);
-    });
+    this.updateSystemBars(AppStorage.get<boolean>('isDarkMode') === true);
 
     const loadPage = (page: string): void => {
       windowStage.loadContent(page, (err) => {
@@ -370,30 +356,52 @@ export default class EntryAbility extends UIAbility {
     });
   }
 
-  onConfigurationUpdate(newConfig: Configuration): void {
-    // 深色模式自动跟随系统外观变化
-    const isDark = newConfig.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-    applyAppTheme(isDark);
-    AppStorage.setOrCreate('isDarkMode', isDark);
-    this.applySystemBarContentColor(isDark);
-  }
-
-  /** 状态栏/导航条内容颜色跟随浅深色：浅色用深色字，深色用白字 */
-  private applySystemBarContentColor(isDark: boolean): void {
-    if (this.mainWindow === null) {
-      return;
-    }
-    this.mainWindow.setWindowSystemBarProperties({
+  private updateSystemBars(dark: boolean): void {
+    this.mainWindow?.setWindowSystemBarProperties({
       statusBarColor: '#00000000',
       navigationBarColor: '#00000000',
-      statusBarContentColor: isDark ? '#FFFFFF' : '#181C24',
-      navigationBarContentColor: isDark ? '#FFFFFF' : '#181C24'
+      statusBarContentColor: dark ? '#FFFFFF' : '#181C24',
+      navigationBarContentColor: dark ? '#FFFFFF' : '#181C24'
     }).catch((err: Error) => {
       hilog.error(DOMAIN, 'testTag', 'setWindowSystemBarProperties failed, %{public}s', err.message);
     });
   }
 
+  private syncSystemTheme(colorMode?: ConfigurationConstant.ColorMode): void {
+    const preference = AppSettingsStore.getNumber('themeMode', ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    let mode = preference === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET ? colorMode : preference;
+    if (mode === undefined || mode === ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET) {
+      mode = this.context.config.colorMode;
+      if (deviceInfo.sdkApiVersion >= 20 && canIUse('SystemCapability.ArkUI.UiAppearance')) {
+        try {
+          mode = uiAppearance.getDarkMode() === uiAppearance.DarkMode.ALWAYS_DARK
+            ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+        } catch (_err) {
+          // 旧系统沿用 Ability 的外观配置。
+        }
+      }
+    }
+    const previous = AppStorage.get<boolean>('isDarkMode');
+    if (mode !== ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT &&
+      mode !== ConfigurationConstant.ColorMode.COLOR_MODE_DARK && previous !== undefined) return;
+    const dark = mode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    if (previous === dark) return;
+    applyAppTheme(dark);
+    AppStorage.setOrCreate('isDarkMode', dark);
+    this.updateSystemBars(dark);
+    try {
+      this.mainWindow?.setWindowBackgroundColor(dark ? '#11161C' : '#F1F3F5');
+    } catch (err) {
+      hilog.warn(DOMAIN, 'testTag', 'Window background update failed');
+    }
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    this.syncSystemTheme(newConfig.colorMode);
+  }
+
   onForeground(): void {
+    this.syncSystemTheme();
     // Ability has brought to foreground
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
     FeedbackLogService.recordOperation('SYSTEM', '应用回到前台 onForeground');
