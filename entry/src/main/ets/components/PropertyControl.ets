@@ -79,6 +79,8 @@ export struct PropertyControl {
   @Prop sceneSelected: boolean | undefined = undefined;
   onSelectionChanged: (selected: boolean) => void = (): void => {};
   @Prop nativeSurface: boolean = false;
+  // 设备详情页可显式指定卡片圆角，其他页面保持各自默认值。
+  @Prop cardRadius: number = 0;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('glassCardEnabled') glassCardEnabled: boolean = true;
   @StorageLink('immersiveLightEnabled') immersiveLightEnabled: boolean = true;
@@ -263,6 +265,10 @@ export struct PropertyControl {
     return HwColor.primary;
   }
 
+  private cardCornerRadius(fallback: number): number {
+    return this.cardRadius > 0 ? this.cardRadius : fallback;
+  }
+
   @Styles
   cardPressedStyle() {
     .backgroundColor(MijiaOverviewCardPressed)
@@ -279,7 +285,7 @@ export struct PropertyControl {
       .constraintSize({ minHeight: 104 })
       .justifyContent(FlexAlign.SpaceBetween)
       .padding(HwSpace.md)
-      .borderRadius(HwRadius.card)
+      .borderRadius(this.cardCornerRadius(HwRadius.card))
       .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
       .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
       .border({
@@ -297,7 +303,7 @@ export struct PropertyControl {
       .width('100%')
       .padding(this.nativeSurface ? { top: 10, bottom: 10 } : HwSpace.lg)
       .border({ width: this.sceneSelected ? 1.5 : 0, color: HwColor.primary })
-      .borderRadius(this.nativeSurface ? 0 : HwRadius.control)
+      .borderRadius(this.nativeSurface ? 0 : this.cardCornerRadius(HwRadius.control))
       .backgroundColor(this.nativeSurface ? Color.Transparent : surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
       .backgroundBlurStyle(this.nativeSurface ? BlurStyle.NONE : cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
       .attributeModifier(safeMaterialModifier(this.nativeSurface

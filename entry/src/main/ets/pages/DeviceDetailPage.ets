@@ -50,6 +50,7 @@ import { celsiusToFahrenheit, isCelsiusUnit } from '../utils/TemperatureDisplay'
 import { TankPlan, TankTimerKind, pumpWarnings } from '../cloud/TankTimer';
 import { TankPlans } from '../components/TankPlans';
 import { PropertyControl } from '../components/PropertyControl';
+import { SheetTitleBar } from '../components/SheetTitleBar';
 import { DeviceController } from '../controllers/DeviceController';
 import { DevicePropertyParam, DevicePropertyResult } from '../controllers/DeviceTransport';
 import { DeviceEvent } from '../events/DeviceEventBus';
@@ -76,10 +77,25 @@ import { DeviceOverrideStore } from '../storage/DeviceOverrideStore';
 import { HarmonyShareService, SmartSharePayload } from '../services/HarmonyShareService';
 import { Haptic } from '../utils/Haptic';
 import {
+  airerMotorMatchScore,
+  airerMotorValue,
+  airerMotionKindFromLabel,
+  airerTextHasWord
+} from '../utils/AirerControl';
+import {
+  isWirelessModeValue,
+  switchModePlans,
+  triggerWirelessClick,
+  wirelessPlanForPower,
+  WirelessSwitchPlan
+} from '../utils/SwitchMode';
+import {
   cardBlurStyle,
   cardGlassBorderColor,
   cardGlassBorderWidth,
   cardMaterialModifier,
+  immersiveSheetOptions,
+  sheetSurfaceGradient,
   surfaceCardBackground
 } from '../utils/SystemMaterial';
 
@@ -91,6 +107,18 @@ interface PropertyValueState {
 interface RecentWriteState {
   value: Object;
   at: number;
+}
+
+interface PendingWriteState {
+  control: PropertyControlDescriptor;
+  key: string;
+  target: Object;
+  previous: Object | undefined;
+  attempts: number;
+  generation: number;
+  lastActual: Object | undefined;
+  sendError: string;
+  timer: number;
 }
 
 interface DeviceControlSection {
@@ -165,6 +193,9 @@ export struct DeviceDetailPage {
   @State visibleKeys: string[] = [];
   @StorageLink('homeSwitchVersion') homeSwitchVersion: number = 0;
   @State showExtended: boolean = false;
+  @State showCardEditor: boolean = false;
+  @State sheetScrollBodyHeight: number = 200;
+  @State selectedCardKeys: string[] = [];
   // 明面分区：电源（整排）/ 模式类选择（整排）/ 小控件（1×1）/ 只读读数（合并大卡）
   @State powerControlList: PropertyControlDescriptor[] = [];
   @State selectControlList: PropertyControlDescriptor[] = [];
@@ -186,11 +217,25 @@ export struct DeviceDetailPage {
   private propertyWriteVersions: Map<string, number> = new Map();
   private recentWrites: Map<string, RecentWriteState> = new Map();
   private postWriteRefreshTimers: number[] = [];
+  private pendingWrites: Map<string, PendingWriteState> = new Map();
+  private wirelessPlans: WirelessSwitchPlan[] = [];
+  private airerFastPollTimer: number = -1;
+  private airerFastPollInFlight: boolean = false;
+  private airerFastPolling: boolean = false;
+  private airerPollStartedAt: number = 0;
+  private airerObservedMoving: boolean = false;
+  private airerSmoothTimer: number = -1;
+  private airerSmoothTarget: number | undefined = undefined;
+  private airerLastPolledPosition: number | undefined = undefined;
+  private airerStablePositionPolls: number = 0;
+  private deviceSpec: MIoTSpecInstance | null = null;
   private pendingSilentRefresh: boolean = false;
   private isPageAlive: boolean = false;
   private powerCandidates: PropertyCandidate[] = [];
   private unsubscribeProperty?: () => void;
   @State writingProperties: string[] = [];
+  @State airerMotionKind: string = '';
+  @State airerDisplayPosition: number | undefined = undefined;
   @State loading: boolean = true;
   @State lastReply: string = '';
   private unsubscribeReply?: () => void;
@@ -211,6 +256,8 @@ export struct DeviceDetailPage {
   @State showMoreSheet: boolean = false;
   @State manageName: string = '';
   @State manageKeys: Record<string, string> = {};
+  @State manageChannelRooms: Record<string, string> = {};
+  @State manageCloudRoomNames: string[] = [];
   @State names: Record<string, string> = {};
   @StorageProp('deviceNameVersion') @Watch('refreshNames') deviceNameVersion: number = 0;
   @State manageRoomId: string = '';
@@ -267,7 +314,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(14)
-    .borderRadius(18)
+    .borderRadius(HwRadius.large)
     .backgroundColor(this.isDarkMode ? HwSurfaceDark : HwSurfaceLight)
     .alignItems(VerticalAlign.Center)
   }
@@ -330,7 +377,7 @@ export struct DeviceDetailPage {
       }
       const prop = event.payload as DevicePropertyResult;
       const key = `${prop.siid}.${prop.piid}`;
-      if (this.writingProperties.includes(key)) {
+      if (this.writingProperties.includes(key) || this.pendingWrites.has(key)) {
         return;
       }
       if (this.controls.concat(this.extendedControls).some((c: PropertyControlDescriptor) =>
@@ -345,6 +392,9 @@ export struct DeviceDetailPage {
   aboutToDisappear(): void {
     this.isPageAlive = false;
     this.clearPostWriteRefreshTimer();
+    this.clearPendingWrites();
+    this.stopAirerFastPolling();
+    this.stopAirerSmooth();
     this.unsubscribeReply?.();
     this.unsubscribeProperty?.();
     this.unsubscribeProperty = undefined;
@@ -451,6 +501,7 @@ export struct DeviceDetailPage {
       const spec = await xiaomiDataService.getDeviceSpecForDeviceCached(device, context);
       if (this.routerDevice) this.metrics = routerMetrics(spec, this.did);
       this.homeChannels = switchChannels(spec);
+      this.wirelessPlans = switchModePlans(spec);
       const selected = AppSettingsStore.getStringArray(splitSetting(device.did), []);
       this.visibleKeys = this.homeChannels.map(channel => channel.id).filter(id => selected.includes(id));
       this.logSpecSummary(device, spec);
@@ -461,7 +512,9 @@ export struct DeviceDetailPage {
       if (this.homeChannels.length) this.detailKind = 'panel';
       if (spec.name === 'fan' || spec.name === 'air-purifier') this.detailKind = spec.name;
       this.pruneControlsForKind(spec);
-      this.deviceControlSections = this.buildDeviceSections(spec, this.controls);
+      this.deviceSpec = spec;
+      this.loadCardSelection();
+      this.rebuildCardSections();
       this.extendedDeviceSections = this.buildDeviceSections(spec, this.extendedControls);
       this.actions = this.buildActions(spec);
       this.buildValueStates(this.controls.concat(this.extendedControls));
@@ -757,13 +810,16 @@ export struct DeviceDetailPage {
             guardRecent = true;
           }
         }
-        const keepCurrent = this.writingProperties.includes(key) ||
+        const keepCurrent = this.writingProperties.includes(key) || this.pendingWrites.has(key) ||
           (this.propertyWriteVersions.get(key) ?? 0) > readVersion ||
           guardRecent;
         newValues.push({ key: key, value: keepCurrent || !control.readable
           ? this.getValue(control) : serverValue });
       }
       this.values = newValues;
+      if (this.isAirerDevice()) {
+        this.onAirerValuesRefreshed();
+      }
       if (this.device?.model === 'hfjh.fishbowl.m100') {
         const water = widgetWaterTemperature(this.device.model);
         if (water) {
@@ -832,10 +888,18 @@ export struct DeviceDetailPage {
       return false;
     }
     const previous: Object | undefined = this.getValue(control);
-    this.writingProperties = this.writingProperties.concat([key]);
     const staged = this.tankDrafts.some((item: PropertyValueState) => item.key === key);
-    const confirmedSwitch = control.readable && control.type === CapabilityControlType.TOGGLE;
-    if (!staged && !confirmedSwitch) this.updateValueState(key, value);
+    if (!staged && control.readable) {
+      const plan = control.type === CapabilityControlType.TOGGLE ?
+        wirelessPlanForPower(this.wirelessPlans, control.siid, control.piid) : null;
+      if (plan !== null && plan.actionAiid >= 0 &&
+        isWirelessModeValue(plan, this.valueByKey(`${plan.modeSiid}.${plan.modePiid}`))) {
+        return this.sendWirelessSwitchClick(control, plan);
+      }
+      return this.setOptimisticReadableValue(control, value, previous);
+    }
+    this.writingProperties = this.writingProperties.concat([key]);
+    if (!staged) this.updateValueState(key, value);
     let writeSucceeded = false;
     try {
       if (staged) {
@@ -851,17 +915,7 @@ export struct DeviceDetailPage {
           return false;
         }
       }
-      if (confirmedSwitch && typeof value === 'boolean') {
-        const actual = await this.controller.setReadableSwitch(this.did, control.siid, control.piid, value);
-        this.updateValueState(key, actual);
-        if (actual !== value) {
-          this.recentWrites.delete(key);
-          this.errorMessage = '开关状态未确认，请稍后下拉刷新';
-          return false;
-        }
-      } else {
-        await this.controller.setProperty(this.did, control.siid, control.piid, value);
-      }
+      await this.controller.setProperty(this.did, control.siid, control.piid, value);
       writeSucceeded = true;
       this.recentWrites.set(key, { value: value, at: Date.now() });
       if (staged) {
@@ -893,13 +947,181 @@ export struct DeviceDetailPage {
       this.writingProperties = this.writingProperties.filter((property: string): boolean => property !== key);
       if (writeSucceeded) {
         this.syncDeviceHarmonyShare();
-        // 写入成功后立即静默回读（约 100ms 同步联动状态），并在开关/模式类操作后补检一次以兜底固件慢上报
-        const needsFollowUp = control.type === CapabilityControlType.TOGGLE ||
-          control.type === CapabilityControlType.SELECT;
-        this.schedulePostWriteRefresh(needsFollowUp ? 700 : 0, true);
+        this.schedulePostWriteRefresh(control.type === CapabilityControlType.SELECT ? 700 : 0, true);
       }
     }
     return writeSucceeded;
+  }
+
+  /** 乐观写入：UI 已先行变更，异步回读确认；不在写入异常时立刻判失败。 */
+  private async setOptimisticReadableValue(control: PropertyControlDescriptor, value: Object,
+    previous: Object | undefined): Promise<boolean> {
+    if (this.controller === null) return false;
+    const key = `${control.siid}.${control.piid}`;
+    let pending = this.pendingWrites.get(key);
+    if (pending === undefined) {
+      pending = {
+        control: control,
+        key: key,
+        target: value,
+        previous: previous,
+        attempts: 0,
+        generation: 1,
+        lastActual: undefined,
+        sendError: '',
+        timer: -1
+      };
+      this.pendingWrites.set(key, pending);
+    } else {
+      if (pending.timer >= 0) {
+        clearTimeout(pending.timer);
+        pending.timer = -1;
+      }
+      pending.control = control;
+      pending.target = value;
+      pending.attempts = 0;
+      pending.generation++;
+      pending.lastActual = undefined;
+      pending.sendError = '';
+    }
+    this.updateValueState(key, value);
+    this.writingProperties = this.writingProperties.concat([key]);
+    let sent = false;
+    try {
+      await this.controller.setProperty(this.did, control.siid, control.piid, value);
+      sent = true;
+    } catch (err) {
+      pending.sendError = userMessage(err as Error, '发送失败');
+      Logger.warn('optimistic write failed, waiting for state confirmation: %{public}s', String(err));
+    } finally {
+      this.propertyWriteVersion++;
+      this.propertyWriteVersions.set(key, this.propertyWriteVersion);
+      this.writingProperties = this.writingProperties.filter((property: string): boolean => property !== key);
+    }
+    if (!this.isPageAlive) return false;
+    this.syncDeviceHarmonyShare();
+    this.schedulePendingWriteCheck(key);
+    return sent;
+  }
+
+  private schedulePendingWriteCheck(key: string): void {
+    const pending = this.pendingWrites.get(key);
+    if (pending === undefined) return;
+    if (pending.timer >= 0) {
+      clearTimeout(pending.timer);
+    }
+    pending.timer = setTimeout(() => {
+      pending.timer = -1;
+      this.verifyPendingWrite(key);
+    }, 500);
+  }
+
+  private pendingValueMatches(control: PropertyControlDescriptor, target: Object,
+    actual: Object | undefined): boolean {
+    if (actual === undefined || actual === null) return false;
+    if (control.type === CapabilityControlType.TOGGLE || control.format === 'bool') {
+      return switchState(actual) === switchState(target);
+    }
+    if (typeof target === 'number' || typeof actual === 'number') {
+      const wanted = Number(target);
+      const got = Number(actual);
+      if (Number.isFinite(wanted) && Number.isFinite(got)) {
+        const tolerance = Math.max(0.01, Math.abs(control.step) * 0.5);
+        return Math.abs(wanted - got) <= tolerance;
+      }
+    }
+    return String(target) === String(actual);
+  }
+
+  private async verifyPendingWrite(key: string): Promise<void> {
+    const pending = this.pendingWrites.get(key);
+    if (pending === undefined) return;
+    const generation = pending.generation;
+    pending.attempts++;
+    let actual: Object | undefined = undefined;
+    if (this.isPageAlive && !this.offline && this.controller !== null) {
+      try {
+        actual = await this.controller.getProperty(this.did, pending.control.siid, pending.control.piid);
+      } catch (err) {
+        Logger.warn('pending write verify read failed: %{public}s', String(err));
+      }
+    }
+    if (!this.isPageAlive || this.pendingWrites.get(key) !== pending || pending.generation !== generation) return;
+    if (actual !== undefined) {
+      pending.lastActual = actual;
+    }
+    if (this.pendingValueMatches(pending.control, pending.target, actual)) {
+      this.confirmPendingWrite(key, pending, actual as Object);
+      return;
+    }
+    if (pending.attempts >= 5) {
+      this.failPendingWrite(key, pending);
+      return;
+    }
+    pending.timer = setTimeout(() => {
+      pending.timer = -1;
+      this.verifyPendingWrite(key);
+    }, 500);
+  }
+
+  private confirmPendingWrite(key: string, pending: PendingWriteState, actual: Object): void {
+    if (pending.timer >= 0) clearTimeout(pending.timer);
+    if (this.pendingWrites.get(key) === pending) {
+      this.pendingWrites.delete(key);
+    }
+    this.writingProperties = this.writingProperties.filter((property: string): boolean => property !== key);
+    this.recentWrites.delete(key);
+    this.updateValueState(key, actual);
+    this.syncDeviceHarmonyShare();
+    this.refreshValues(true);
+  }
+
+  private failPendingWrite(key: string, pending: PendingWriteState): void {
+    if (pending.timer >= 0) clearTimeout(pending.timer);
+    if (this.pendingWrites.get(key) === pending) {
+      this.pendingWrites.delete(key);
+    }
+    this.writingProperties = this.writingProperties.filter((property: string): boolean => property !== key);
+    this.recentWrites.delete(key);
+    const rollback = pending.lastActual !== undefined ? pending.lastActual : pending.previous;
+    this.updateValueState(key, rollback);
+    const detail = pending.sendError.length > 0 ? `：${pending.sendError}` : '，已恢复原状态';
+    const message = `${pending.control.label}控制失败${detail}`;
+    this.errorMessage = message;
+    Logger.warn('pending write failed after retries: %{public}s', message);
+    this.getUIContext().getPromptAction().showToast({ message: message });
+    this.refreshValues(true);
+  }
+
+  private clearPendingWrites(): void {
+    this.pendingWrites.forEach((pending: PendingWriteState): void => {
+      if (pending.timer >= 0) clearTimeout(pending.timer);
+    });
+    this.pendingWrites.clear();
+  }
+
+  private async sendWirelessSwitchClick(control: PropertyControlDescriptor, plan: WirelessSwitchPlan): Promise<boolean> {
+    if (this.controller === null || this.offline) {
+      this.errorMessage = '设备离线，请检查电源和网络后下拉刷新';
+      return false;
+    }
+    const key = `${control.siid}.${control.piid}`;
+    if (this.writingProperties.includes(key)) return false;
+    this.errorMessage = '';
+    this.writingProperties = this.writingProperties.concat([key]);
+    try {
+      await triggerWirelessClick(this.controller, this.did, plan);
+      this.getUIContext().getPromptAction().showToast({ message: `${control.label}已发送单击操作` });
+      this.schedulePostWriteRefresh(700, true);
+      return true;
+    } catch (err) {
+      this.errorMessage = userMessage(err as Error, '无线开关单击发送失败');
+      Logger.error('wireless switch click failed: %{public}s', String(err));
+      this.getUIContext().getPromptAction().showToast({ message: this.errorMessage });
+      return false;
+    } finally {
+      this.writingProperties = this.writingProperties.filter((property: string): boolean => property !== key);
+    }
   }
 
   async callAction(action: ActionControlDescriptor): Promise<void> {
@@ -1437,6 +1659,13 @@ export struct DeviceDetailPage {
       keys[channel.id] = this.names[channelKey(this.did, channel.id)] ?? '';
     }
     this.manageKeys = keys;
+    const localRoomOverrides = DeviceOverrideStore.loadRoomOverrides();
+    const channelRooms: Record<string, string> = {};
+    for (const channel of this.homeChannels) {
+      channelRooms[channel.id] = localRoomOverrides[channelKey(this.did, channel.id)] ?? '';
+    }
+    this.manageChannelRooms = channelRooms;
+    this.manageCloudRoomNames = device.roomName.trim().length > 0 ? [device.roomName.trim()] : [];
     this.manageRooms = this.buildManageRoomOptions();
     this.manageRoomId = '';
     this.manageCurrentRoom = this.currentRoomTitle(device);
@@ -1492,8 +1721,12 @@ export struct DeviceDetailPage {
         return;
       }
       const options = this.manageRooms.slice();
+      const cloudNames: string[] = [];
       for (let i = 0; i < targetHome.roomList.length; i++) {
         const room = targetHome.roomList[i];
+        if (room.name.trim().length > 0 && cloudNames.indexOf(room.name.trim()) < 0) {
+          cloudNames.push(room.name.trim());
+        }
         // 按 roomId 解析设备所在房间（设备列表接口可能不带 roomName）
         if (this.manageCurrentRoom === '未分配' && room.roomId === device.roomId && room.name.length > 0) {
           this.manageCurrentRoom = room.name;
@@ -1513,6 +1746,7 @@ export struct DeviceDetailPage {
         }
       }
       this.manageRooms = options;
+      this.manageCloudRoomNames = cloudNames;
     } catch (err) {
       // 云端房间获取失败时仅展示本地房间
     }
@@ -1592,36 +1826,45 @@ export struct DeviceDetailPage {
       RoomStore.upsertRoom(room);
       roomChanged = true;
     }
+    const existingRoomOverrides = DeviceOverrideStore.loadRoomOverrides();
+    const roomChanges: Record<string, string> = {};
+    for (const channel of this.homeChannels) {
+      const key = channelKey(this.did, channel.id);
+      const room = (this.manageChannelRooms[channel.id] ?? '').trim();
+      if (room !== (existingRoomOverrides[key] ?? '')) {
+        roomChanges[key] = room;
+      }
+    }
+    if (Object.keys(roomChanges).length) {
+      DeviceOverrideStore.setRoomOverrides(roomChanges);
+    }
     this.showManageSheet = false;
     FeedbackLogService.recordOperation('UI',
       `管理设备 did=${device.did} 已修改名称=${trimmed !== device.name} 换房=${roomChanged ? '是' : '否'}`);
     this.getUIContext().getPromptAction().showToast({ message: '已保存设备管理' });
   }
 
+  private sheetScrollHeight(maxHeight: number): number {
+    return Math.min(Math.max(this.sheetScrollBodyHeight, 80), maxHeight);
+  }
+
+  private trackSheetBodyHeight(area: Area): void {
+    const height = area.height;
+    if (typeof height === 'number' && height > 0 &&
+      Math.abs(height - this.sheetScrollBodyHeight) >= 0.5) {
+      this.sheetScrollBodyHeight = height;
+    }
+  }
+
   @Builder
   manageSheetBuilder() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text('管理设备')
-          .fontFamily(this.appFontFamily('管理设备'))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(HwColor.textPrimary)
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showManageSheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: '管理设备',
+        onClose: () => {
+          this.showManageSheet = false;
+        }
+      })
 
       Scroll() {
         Column({ space: 14 }) {
@@ -1646,24 +1889,42 @@ export struct DeviceDetailPage {
           .alignItems(HorizontalAlign.Start)
           .width('100%')
           .padding(14)
-          .borderRadius(HwRadius.card)
+          .borderRadius(HwRadius.large)
           .backgroundColor(MijiaOverviewCard)
 
           if (this.homeChannels.length) {
             Column({ space: 8 }) {
               Text('按键名称').fontSize(14).fontColor(HwColor.textSecondary)
               ForEach(this.homeChannels, (channel: SwitchChannel) => {
-                Row({ space: 8 }) {
-                  Text(channel.label).fontSize(14).fontColor(HwColor.textPrimary)
-                  TextInput({ text: this.manageKeys[channel.id], placeholder: '留空使用默认名称' })
-                    .layoutWeight(1).height(44).fontSize(15)
-                    .accessibilityText(channel.label + '名称')
-                    .onChange((value: string) => { this.manageKeys[channel.id] = value; })
-                }.width('100%')
+                Column({ space: 6 }) {
+                  Row({ space: 8 }) {
+                    Text(channel.label).fontSize(14).fontColor(HwColor.textPrimary)
+                    TextInput({ text: this.manageKeys[channel.id], placeholder: '留空使用默认名称' })
+                      .layoutWeight(1).height(44).fontSize(15)
+                      .accessibilityText(channel.label + '名称')
+                      .onChange((value: string) => { this.manageKeys[channel.id] = value; })
+                  }
+                  .width('100%')
+                  Text('按键房间（仅保存在本地）').fontSize(12).fontColor(HwColor.textSecondary)
+                  if (this.manageCloudRoomNames.length === 0) {
+                    Text('暂未获取到云端房间，可先跟随设备房间')
+                      .fontSize(12)
+                      .fontColor(HwColor.textSecondary)
+                  }
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    this.manageChannelRoomChip(channel.id, '', '跟随设备房间')
+                    ForEach(this.manageCloudRoomNames, (room: string) => {
+                      this.manageChannelRoomChip(channel.id, room, room)
+                    }, (room: string) => room)
+                  }
+                  .width('100%')
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
               }, (channel: SwitchChannel) => channel.id)
             }
             .alignItems(HorizontalAlign.Start)
-            .width('100%').padding(14).borderRadius(HwRadius.card)
+            .width('100%').padding(14).borderRadius(HwRadius.large)
             .backgroundColor(MijiaOverviewCard)
           }
 
@@ -1712,14 +1973,40 @@ export struct DeviceDetailPage {
         .width('100%')
         .padding({ left: HwSpace.lg, right: HwSpace.lg, bottom: 24 })
         .margin({ top: 12 })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          this.trackSheetBodyHeight(newArea);
+        })
       }
       .width('100%')
-      .layoutWeight(1)
+      .height(this.sheetScrollHeight(560))
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
+  }
+
+  @Builder
+  manageChannelRoomChip(channelId: string, room: string, title: string) {
+    Text(title)
+      .fontFamily(this.appFontFamily(title))
+      .fontWeight(this.appFontWeight())
+      .fontSize(13)
+      .fontColor(this.manageChannelRooms[channelId] === room ? Color.White : HwColor.textPrimary)
+      .height(30)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(15)
+      .backgroundColor(this.manageChannelRooms[channelId] === room ? HwColor.primary :
+        (this.isDarkMode ? HwSurfaceDark : Color.White))
+      .margin({ right: 8, bottom: 6 })
+      .onClick(() => {
+        const next: Record<string, string> = {};
+        for (const key of Object.keys(this.manageChannelRooms)) {
+          next[key] = this.manageChannelRooms[key];
+        }
+        next[channelId] = room;
+        this.manageChannelRooms = next;
+      })
   }
 
   @Builder
@@ -1798,7 +2085,7 @@ export struct DeviceDetailPage {
     .alignItems(HorizontalAlign.Start)
     .width('100%')
     .padding(HwSpace.lg)
-    .borderRadius(HwRadius.card)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -1967,6 +2254,7 @@ export struct DeviceDetailPage {
       } else if (isAirer) {
         let lift = c.label.includes('电机') || c.label.includes('上升') || c.label.includes('下降') ||
           c.label.includes('停止') || c.label.includes('照明') || c.label === '亮度' || c.label.includes('位置');
+        lift = lift || c.label.includes('色温') || c.unit.toUpperCase() === 'K';
         for (let k = 0; k < c.options.length; k++) {
           const option = c.options[k];
           if (option.includes('上升') || option.includes('下降') || option.includes('暂停')) lift = true;
@@ -2061,6 +2349,128 @@ export struct DeviceDetailPage {
       sections.sort((a: DeviceControlSection, b: DeviceControlSection) => order.indexOf(a.id) - order.indexOf(b.id));
     }
     return sections;
+  }
+
+  private cardControlKey(control: PropertyControlDescriptor): string {
+    return `${control.siid}.${control.piid}`;
+  }
+
+  private cardSelectedStorageKey(): string {
+    return `device_detail_selected_cards_${this.did}`;
+  }
+
+  private cardInitializedStorageKey(): string {
+    return `device_detail_selected_cards_init_${this.did}`;
+  }
+
+  private allPropertyControls(): PropertyControlDescriptor[] {
+    const all = this.controls.concat(this.extendedControls);
+    const result: PropertyControlDescriptor[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < all.length; i++) {
+      const key = this.cardControlKey(all[i]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(all[i]);
+    }
+    return result;
+  }
+
+  private defaultSelectedCardKeys(): string[] {
+    const keys: string[] = [];
+    if (this.isAirerDevice()) {
+      const motor = this.findAirerMotorControl();
+      const target = this.findAirerTargetPositionControl();
+      const brightness = this.findAirerControl('亮度', true);
+      if (motor !== null) keys.push(this.cardControlKey(motor));
+      if (target !== null) keys.push(this.cardControlKey(target));
+      if (this.powerControlList.length > 0) keys.push(this.cardControlKey(this.powerControlList[0]));
+      if (brightness !== null) keys.push(this.cardControlKey(brightness));
+      return keys;
+    }
+    for (let i = 0; i < this.controls.length; i++) {
+      keys.push(this.cardControlKey(this.controls[i]));
+    }
+    return keys;
+  }
+
+  private loadCardSelection(): void {
+    if (AppSettingsStore.getBoolean(this.cardInitializedStorageKey(), false)) {
+      this.selectedCardKeys = AppSettingsStore.getStringArray(this.cardSelectedStorageKey(), []);
+      return;
+    }
+    this.selectedCardKeys = this.defaultSelectedCardKeys();
+    AppSettingsStore.setStringArray(this.cardSelectedStorageKey(), this.selectedCardKeys);
+    AppSettingsStore.setBoolean(this.cardInitializedStorageKey(), true);
+  }
+
+  private isCardSelected(control: PropertyControlDescriptor): boolean {
+    return this.selectedCardKeys.indexOf(this.cardControlKey(control)) >= 0;
+  }
+
+  private selectedPropertyControls(): PropertyControlDescriptor[] {
+    return this.allPropertyControls().filter((control: PropertyControlDescriptor): boolean =>
+      this.isCardSelected(control));
+  }
+
+  private selectedPowerControl(): PropertyControlDescriptor | null {
+    const selected = this.selectedPropertyControls();
+    for (let i = 0; i < selected.length; i++) {
+      if (selected[i].isPower && selected[i].type === CapabilityControlType.TOGGLE) {
+        return selected[i];
+      }
+    }
+    return null;
+  }
+
+  private selectedSelectControls(): PropertyControlDescriptor[] {
+    return this.selectedPropertyControls().filter((control: PropertyControlDescriptor): boolean =>
+      control.type === CapabilityControlType.SELECT);
+  }
+
+  private selectedSmallControls(): PropertyControlDescriptor[] {
+    return this.selectedPropertyControls().filter((control: PropertyControlDescriptor): boolean => {
+      if (control.isPower && control.type === CapabilityControlType.TOGGLE) return false;
+      if (control.type === CapabilityControlType.SELECT) return false;
+      if (control.type === CapabilityControlType.READOUT && !control.writable) return false;
+      return true;
+    });
+  }
+
+  private selectedReadoutControls(): PropertyControlDescriptor[] {
+    return this.selectedPropertyControls().filter((control: PropertyControlDescriptor): boolean =>
+      control.type === CapabilityControlType.READOUT && !control.writable);
+  }
+
+  private rebuildCardSections(): void {
+    if (this.deviceSpec === null) return;
+    this.deviceControlSections = this.buildDeviceSections(this.deviceSpec, this.selectedPropertyControls());
+  }
+
+  private updateCardSelection(control: PropertyControlDescriptor, selected: boolean): void {
+    const key = this.cardControlKey(control);
+    let next = this.selectedCardKeys.filter((item: string): boolean => item !== key);
+    if (selected) next = next.concat([key]);
+    this.selectedCardKeys = next;
+    AppSettingsStore.setStringArray(this.cardSelectedStorageKey(), next);
+    AppSettingsStore.setBoolean(this.cardInitializedStorageKey(), true);
+    this.rebuildCardSections();
+  }
+
+  private resetCardSelection(): void {
+    this.selectedCardKeys = this.defaultSelectedCardKeys();
+    AppSettingsStore.setStringArray(this.cardSelectedStorageKey(), this.selectedCardKeys);
+    AppSettingsStore.setBoolean(this.cardInitializedStorageKey(), true);
+    this.rebuildCardSections();
+  }
+
+  private selectedExistingCardCount(): number {
+    let count = 0;
+    const all = this.allPropertyControls();
+    for (let i = 0; i < all.length; i++) {
+      if (this.isCardSelected(all[i])) count++;
+    }
+    return count;
   }
 
   private findControlByPredicate(
@@ -2405,7 +2815,7 @@ export struct DeviceDetailPage {
     params.onAbout = () => {
       this.openAboutDevice();
     };
-    params.hasSettings = this.extendedControls.length > 0 || this.homeChannels.length > 1;
+    params.hasSettings = this.actions.length > 0;
     params.onSettings = () => {
       this.showMoreSheet = true;
     };
@@ -2430,78 +2840,158 @@ export struct DeviceDetailPage {
 
   @Builder
   moreSheetBuilder() {
-    Column({ space: 6 }) {
+    Column({ space: 0 }) {
+      SheetTitleBar({
+        title: '设备动作',
+        onClose: () => {
+          this.showMoreSheet = false;
+        }
+      })
+
+      Scroll() {
+        Column({ space: 10 }) {
+          if (this.actions.length > 0) {
+            Text('动作')
+              .fontSize(14)
+              .fontColor(HwColor.textSecondary)
+              .width('100%')
+              .padding({ left: 4 })
+            this.advancedActionsSection()
+          } else {
+            Text('此设备暂无可执行动作')
+              .fontSize(14)
+              .fontColor(HwColor.textSecondary)
+              .width('100%')
+              .padding({ left: 4, top: 10 })
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 2, bottom: 24 })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          this.trackSheetBodyHeight(newArea);
+        })
+      }
+      .width('100%')
+      .height(this.sheetScrollHeight(560))
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
+  }
+
+  @Builder
+  cardEditorSheet() {
+    Column({ space: 0 }) {
+      SheetTitleBar({
+        title: '编辑卡片',
+        onClose: () => {
+          this.showCardEditor = false;
+        }
+      })
+
+      Text(`已显示 ${this.selectedExistingCardCount()} / ${this.allPropertyControls().length} 张卡片 · 不包含动作`)
+        .fontSize(13)
+        .fontColor(HwColor.textSecondary)
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 4, bottom: 10 })
+
+      Scroll() {
+        Column({ space: 8 }) {
+          ForEach(this.allPropertyControls(), (control: PropertyControlDescriptor) => {
+            Row({ space: 12 }) {
+              Column({ space: 2 }) {
+                Text(control.label)
+                  .fontFamily(this.appFontFamily(control.label))
+                  .fontWeight(this.appFontWeight())
+                  .fontSize(15)
+                  .fontColor(HwColor.textPrimary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                Text(control.writable ? '可控制' : '只读状态')
+                  .fontSize(11)
+                  .fontColor(HwColor.textSecondary)
+                  .width('100%')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.isCardSelected(control) })
+                .width(50)
+                .height(28)
+                .selectedColor(HwColor.primary)
+                .onChange((isOn: boolean) => {
+                  if (this.isCardSelected(control) !== isOn) {
+                    this.updateCardSelection(control, isOn);
+                  }
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(HwRadius.large)
+            .backgroundColor(this.isDarkMode ? '#26FFFFFF' : '#B8FFFFFF')
+            .alignItems(VerticalAlign.Center)
+          }, (control: PropertyControlDescriptor) => `card_edit_${control.siid}_${control.piid}`)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 16 })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          this.trackSheetBodyHeight(newArea);
+        })
+      }
+      .width('100%')
+      .height(this.sheetScrollHeight(560))
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+
       Row() {
-        Text('更多功能')
-          .fontSize(20)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(HwColor.textPrimary)
-        Blank()
-        SymbolGlyph($r('sys.symbol.xmark'))
-          .fontSize(20)
-          .fontColor([HwColor.textSecondary])
+        Text('恢复默认卡片')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(HwColor.primary)
+          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
           .onClick(() => {
-            this.showMoreSheet = false;
+            this.resetCardSelection();
           })
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 18, bottom: 4 })
-      .alignItems(VerticalAlign.Center)
-
-      if (this.extendedControls.length > 0 || this.homeChannels.length > 1 || this.actions.length > 0) {
-        Text('更多功能')
-          .fontSize(14)
-          .fontColor(HwColor.textSecondary)
-          .width('100%')
-          .padding({ left: 20, top: 8 })
-        Scroll() {
-          Column({ space: 12 }) {
-            if (this.actions.length > 0) {
-              Text('动作')
-                .fontSize(14)
-                .fontColor(HwColor.textSecondary)
-                .width('100%')
-              this.advancedActionsSection()
-            }
-            if (this.homeChannels.length > 1) {
-              this.homeSwitchSettings()
-            }
-            if (this.extendedControls.length > 0) {
-            if (this.device?.model === 'hfjh.fishbowl.m100') {
-              this.tankExtendedSettings()
-            } else if (this.detailKind.length > 0) {
-              ForEach(this.extendedDeviceSections, (section: DeviceControlSection) => {
-                this.deviceSection(section)
-              }, (section: DeviceControlSection) => `more_${section.id}`)
-            } else {
-              Flex({
-                wrap: FlexWrap.Wrap,
-                justifyContent: FlexAlign.SpaceBetween,
-                alignItems: ItemAlign.Start
-              }) {
-                ForEach(this.buildLayoutItems(this.extendedControls), (item: ControlLayoutItem) => {
-                  if (item.kind === 'group') {
-                    this.readoutGroupCard(item.controls)
-                  } else {
-                    this.singleControlCard(item.controls[0])
-                  }
-                }, (item: ControlLayoutItem) => `more_${item.key}`)
-              }
-              .width('100%')
-            }
-            }
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, bottom: 24 })
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Off)
-      }
+      .justifyContent(FlexAlign.Center)
+      .padding({ top: 4, bottom: 20 })
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
+  }
+
+  @Builder
+  cardEditCapsule() {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.square_and_pencil'))
+        .fontSize(18)
+        .fontColor([HwColor.primary])
+      Text('编辑')
+        .fontFamily(this.appFontFamily('编辑'))
+        .fontWeight(FontWeight.Medium)
+        .fontSize(14)
+        .fontColor(HwColor.textPrimary)
+    }
+    .height(42)
+    .padding({ left: 16, right: 16 })
+    .borderRadius(21)
+    .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .attributeModifier(cardMaterialModifier(
+      this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
+    .onClick(() => {
+      Haptic.soft();
+      this.showCardEditor = true;
+    })
+    .bindSheet($$this.showCardEditor, this.cardEditorSheet(), immersiveSheetOptions(SheetSize.FIT_CONTENT))
+    .accessibilityText('编辑设备卡片')
   }
 
   @Builder
@@ -2821,7 +3311,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(16)
-    .borderRadius(20)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -2939,7 +3429,7 @@ export struct DeviceDetailPage {
     .enabled(!this.writingProperties.includes('9.4') && !this.writingProperties.includes('9.5'))
     .width('100%')
     .padding(16)
-    .borderRadius(20)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -3076,7 +3566,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(16)
-    .borderRadius(20)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -3130,7 +3620,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(16)
-    .borderRadius(20)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -3218,7 +3708,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(16)
-    .borderRadius(20)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -3498,7 +3988,7 @@ export struct DeviceDetailPage {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding(16)
-      .borderRadius(18)
+      .borderRadius(HwRadius.large)
       .backgroundColor(this.isDarkMode ? '#362B1F' : '#FFF3DE')
     }
   }
@@ -3599,7 +4089,7 @@ export struct DeviceDetailPage {
     .alignItems(HorizontalAlign.Start)
     .width('100%')
     .padding(18)
-    .borderRadius(20)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -3827,10 +4317,10 @@ export struct DeviceDetailPage {
           Text(this.groupValueText(this.findLightModeControl() as PropertyControlDescriptor))
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
-            .fontColor(HwColor.primary)
+            .fontColor(HwColor.textPrimary)
             .padding({ left: 10, right: 10, top: 5, bottom: 5 })
             .borderRadius(14)
-            .backgroundColor(HwColor.accentFill)
+            .backgroundColor(this.isDarkMode ? '#202B37' : '#FFFFFF')
         }
         if ((this.findLightColorTempControl() === null ||
           !this.hasReadableValue(this.findLightColorTempControl() as PropertyControlDescriptor)) &&
@@ -3976,6 +4466,7 @@ export struct DeviceDetailPage {
             control: control,
             value: this.getValue(control),
             busy: this.writingProperties.includes(`${control.siid}.${control.piid}`),
+            cardRadius: HwRadius.large,
             nativeSurface: true,
             onChanged: (value: Object) => { this.setValue(control, value); }
           })
@@ -3988,7 +4479,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(18)
-    .borderRadius(20)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -4003,15 +4494,7 @@ export struct DeviceDetailPage {
     if (section.controls.some((control: PropertyControlDescriptor): boolean =>
       control.type !== CapabilityControlType.READOUT || this.hasReadableValue(control))) {
       Column({ space: 8 }) {
-        Row({ space: 10 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            SymbolGlyph(this.sectionBadgeSymbol(section.title)).fontSize(18).fontColor([HwColor.primary])
-          }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
-          .backgroundColor(HwColor.accentFill)
-
+        Row() {
           Text(section.title === '灯' ? '灯光' : section.title)
             .fontSize(16)
             .fontWeight(FontWeight.Medium)
@@ -4052,6 +4535,7 @@ export struct DeviceDetailPage {
                     control: control,
                     value: this.tankEditValue(control),
                     busy: this.writingProperties.includes(`${control.siid}.${control.piid}`),
+                    cardRadius: HwRadius.large,
                     nativeSurface: true,
                     onChanged: (value: Object) => { this.editSetting(control, value); }
                   })
@@ -4073,7 +4557,7 @@ export struct DeviceDetailPage {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 4, bottom: 4 })
-        .borderRadius(20)
+        .borderRadius(HwRadius.large)
         .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
         .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
         .border({
@@ -4088,7 +4572,7 @@ export struct DeviceDetailPage {
   }
 
   private isOnlyControlCard(): boolean {
-    const items = this.buildLayoutItems(this.smallControlList);
+    const items = this.buildLayoutItems(this.selectedSmallControls());
     let cards = 0;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -4098,9 +4582,10 @@ export struct DeviceDetailPage {
         cards++;
       }
     }
-    cards += this.selectControlList.length;
-    if (this.readoutControlList.length > 0 && this.anyReadableValue(this.readoutControlList)) cards++;
-    cards += this.powerControlList.length;
+    cards += this.selectedSelectControls().length;
+    if (this.selectedReadoutControls().length > 0 &&
+      this.anyReadableValue(this.selectedReadoutControls())) cards++;
+    if (this.selectedPowerControl() !== null) cards++;
     return cards === 1;
   }
 
@@ -4162,6 +4647,7 @@ export struct DeviceDetailPage {
           control: control,
           value: this.getValue(control),
           compact: !this.isWideControl(control),
+          cardRadius: HwRadius.large,
           busy: this.writingProperties.includes(`${control.siid}.${control.piid}`),
           onChanged: (value: Object) => {
             this.setValue(control, value);
@@ -4211,7 +4697,7 @@ export struct DeviceDetailPage {
       .constraintSize({ minHeight: 96 })
       .alignItems(VerticalAlign.Center)
       .padding(HwSpace.md)
-      .borderRadius(HwRadius.card)
+      .borderRadius(HwRadius.large)
       .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
       .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
       .border({
@@ -4232,6 +4718,43 @@ export struct DeviceDetailPage {
       }
     }
     return count;
+  }
+
+  private wirelessPlanForControl(control: PropertyControlDescriptor): WirelessSwitchPlan | null {
+    return control.type === CapabilityControlType.TOGGLE ?
+      wirelessPlanForPower(this.wirelessPlans, control.siid, control.piid) : null;
+  }
+
+  private isWirelessPowerControl(control: PropertyControlDescriptor): boolean {
+    const plan = this.wirelessPlanForControl(control);
+    if (plan === null || plan.actionAiid < 0) return false;
+    return isWirelessModeValue(plan, this.valueByKey(`${plan.modeSiid}.${plan.modePiid}`));
+  }
+
+  private batchPowerTargets(controls: PropertyControlDescriptor[]): PropertyControlDescriptor[] {
+    const targets: PropertyControlDescriptor[] = [];
+    for (let i = 0; i < controls.length; i++) {
+      const control = controls[i];
+      if (!control.writable || this.isWirelessPowerControl(control)) continue;
+      targets.push(control);
+    }
+    return targets;
+  }
+
+  private async setBatchPower(controls: PropertyControlDescriptor[], on: boolean): Promise<void> {
+    if (this.controller === null || this.offline) {
+      this.errorMessage = '设备离线，请检查电源和网络后下拉刷新';
+      return;
+    }
+    const targets = this.batchPowerTargets(controls);
+    if (targets.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '当前按键均为无线开关模式，请逐个单击操作' });
+      return;
+    }
+    Haptic.soft();
+    for (let i = 0; i < targets.length; i++) {
+      this.setValue(targets[i], on);
+    }
   }
 
   private powerState(control: PropertyControlDescriptor): boolean | undefined {
@@ -4263,6 +4786,9 @@ export struct DeviceDetailPage {
   deviceHero() {
     Column({ space: 10 }) {
       this.deviceImage(120)
+      if (this.hasHvacTemperaturePanel()) {
+        this.hvacTemperaturePanel()
+      }
       Text(this.deviceName)
         .fontSize(18)
         .fontWeight(FontWeight.Medium)
@@ -4275,14 +4801,184 @@ export struct DeviceDetailPage {
     .alignItems(HorizontalAlign.Center)
   }
 
+  private deviceCategoryText(): string {
+    return `${this.device?.model ?? ''} ${this.device?.name ?? ''} ${this.device?.urn ?? ''}`.toLowerCase();
+  }
+
+  private isBathHeaterDevice(): boolean {
+    const text = this.deviceCategoryText();
+    return text.includes('bath-heater') || text.includes('bathheater') || text.includes('浴霸');
+  }
+
+  private isAirConditionerDevice(): boolean {
+    const text = this.deviceCategoryText();
+    return text.includes('aircondition') || text.includes('air-conditioner') ||
+      text.includes('air conditioner') || text.includes('空调');
+  }
+
+  private isTemperatureProperty(control: PropertyControlDescriptor): boolean {
+    const label = control.label.toLowerCase();
+    const unit = control.unit.toLowerCase();
+    return (label.includes('温度') || label.includes('temp')) &&
+      !label.includes('色温') && !unit.includes('kelvin') && unit !== 'k';
+  }
+
+  private findHvacTargetTemperature(): PropertyControlDescriptor | null {
+    const all = this.controls.concat(this.extendedControls);
+    let best: PropertyControlDescriptor | null = null;
+    let bestScore = -9999;
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (!control.writable || !this.isTemperatureProperty(control)) continue;
+      const label = control.label.toLowerCase();
+      let score = 0;
+      if (label.includes('设定') || label.includes('目标') || label.includes('set') || label.includes('target')) {
+        score += 20;
+      }
+      if (control.type === CapabilityControlType.TEMPERATURE) score += 5;
+      if (label.includes('当前') || label.includes('环境') || label.includes('室内') ||
+        label.includes('current') || label.includes('ambient') || label.includes('indoor')) {
+        score -= 20;
+      }
+      if (score > bestScore) {
+        best = control;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  private findHvacCurrentTemperature(target: PropertyControlDescriptor | null): PropertyControlDescriptor | null {
+    const all = this.controls.concat(this.extendedControls);
+    let best: PropertyControlDescriptor | null = null;
+    let bestScore = -9999;
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (!control.readable || !this.isTemperatureProperty(control)) continue;
+      if (target !== null && control.siid === target.siid && control.piid === target.piid) continue;
+      const label = control.label.toLowerCase();
+      if (label.includes('室外') || label.includes('outdoor') || label.includes('pipe')) continue;
+      let score = 0;
+      if (label.includes('当前') || label.includes('环境') || label.includes('室内') || label.includes('室温') ||
+        label.includes('current') || label.includes('ambient') || label.includes('indoor')) {
+        score += 20;
+      }
+      if (!control.writable) score += 5;
+      if (label.includes('设定') || label.includes('目标') || label.includes('set') || label.includes('target')) {
+        score -= 20;
+      }
+      if (score > bestScore) {
+        best = control;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  private hvacTemperatureValue(control: PropertyControlDescriptor | null): string {
+    if (control === null || !this.hasReadableValue(control)) return '--';
+    const text = this.groupValueText(control);
+    const match = /^(-?[0-9]+(?:\.[0-9]+)?)(.*)$/.exec(text);
+    return match !== null && match.length > 1 ? match[1] : text;
+  }
+
+  private hvacTemperatureUnit(control: PropertyControlDescriptor | null): string {
+    if (control === null || !this.hasReadableValue(control)) return '';
+    const text = this.groupValueText(control);
+    const match = /^(-?[0-9]+(?:\.[0-9]+)?)(.*)$/.exec(text);
+    return match !== null && match.length > 2 ? match[2] : '';
+  }
+
+  private hasHvacTemperaturePanel(): boolean {
+    if (this.isBathHeaterDevice()) {
+      const target = this.findHvacTargetTemperature();
+      return target !== null || this.findHvacCurrentTemperature(target) !== null;
+    }
+    if (!this.isAirConditionerDevice()) return false;
+    const target = this.findHvacTargetTemperature();
+    return target !== null && this.hasReadableValue(target);
+  }
+
+  @Builder
+  hvacTemperatureLabel(label: string, highlighted: boolean) {
+    Text(label)
+      .fontFamily(this.appFontFamily(label))
+      .fontWeight(FontWeight.Medium)
+      .fontSize(13)
+      .fontColor(highlighted ? HwColor.primary : HwColor.textSecondary)
+      .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+      .borderRadius(14)
+      .backgroundColor(highlighted ? HwColor.accentFill : (this.isDarkMode ? '#202B37' : '#FFFFFF'))
+  }
+
+  @Builder
+  hvacTemperatureValueText(control: PropertyControlDescriptor | null, fontSize: number) {
+    Row({ space: 2 }) {
+      Text(this.hvacTemperatureValue(control))
+        .fontFamily(this.appFontFamily(this.hvacTemperatureValue(control)))
+        .fontWeight(FontWeight.Medium)
+        .fontSize(fontSize)
+        .fontColor(HwColor.textPrimary)
+        .lineHeight(fontSize + 6)
+        .maxLines(1)
+      if (this.hvacTemperatureUnit(control).length > 0) {
+        Text(this.hvacTemperatureUnit(control))
+          .fontSize(20)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(HwColor.textSecondary)
+          .margin({ top: 8 })
+      }
+    }
+    .alignItems(VerticalAlign.Top)
+    .justifyContent(FlexAlign.Center)
+  }
+
+  @Builder
+  hvacTemperaturePanel() {
+    if (this.isBathHeaterDevice()) {
+      Row({ space: 0 }) {
+        Column({ space: 8 }) {
+          this.hvacTemperatureValueText(this.findHvacTargetTemperature(), 40)
+          this.hvacTemperatureLabel('设定温度', true)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+
+        Divider()
+          .vertical(true)
+          .height(66)
+          .strokeWidth(1)
+          .color(this.isDarkMode ? '#22FFFFFF' : '#14000000')
+
+        Column({ space: 8 }) {
+          this.hvacTemperatureValueText(
+            this.findHvacCurrentTemperature(this.findHvacTargetTemperature()), 40)
+          this.hvacTemperatureLabel('环境温度', false)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    } else if (this.isAirConditionerDevice()) {
+      Column({ space: 8 }) {
+        this.hvacTemperatureValueText(this.findHvacTargetTemperature(), 46)
+        this.hvacTemperatureLabel('设定温度', true)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+    }
+  }
+
   private isAirerDevice(): boolean {
     const text = `${this.device?.model ?? ''} ${this.device?.name ?? ''} ${this.device?.urn ?? ''}`.toLowerCase();
     return text.includes('airer') || text.includes('晾衣');
   }
 
   private findAirerControl(keyword: string, exact: boolean = false, sliderOnly: boolean = false): PropertyControlDescriptor | null {
-    for (let i = 0; i < this.controls.length; i++) {
-      const control = this.controls[i];
+    const all = this.controls.concat(this.extendedControls);
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
       const hit = exact ? control.label === keyword : control.label.includes(keyword);
       if (!hit) continue;
       if (sliderOnly && control.type !== CapabilityControlType.SLIDER &&
@@ -4292,32 +4988,441 @@ export struct DeviceDetailPage {
     return null;
   }
 
-  private airerMotorValue(control: PropertyControlDescriptor, kind: string): Object | undefined {
-    const keywords: string[] = kind === 'up' ? ['上升', 'up'] :
-      (kind === 'pause' ? ['暂停', '停止', 'pause', 'stop'] : ['下降', 'down']);
-    for (let i = 0; i < control.options.length; i++) {
-      const option = control.options[i].toLowerCase();
-      for (let j = 0; j < keywords.length; j++) {
-        if (option.includes(keywords[j])) return control.optionValues[i];
+  private airerTextHasWord(text: string, word: string): boolean {
+    return airerTextHasWord(text, word);
+  }
+
+  private airerMotionKindFromLabel(text: string): string {
+    return airerMotionKindFromLabel(text);
+  }
+
+  private airerServiceHasStatus(siid: number): boolean {
+    const all = this.controls.concat(this.extendedControls);
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (control.siid !== siid || !control.readable || control.options.length === 0) continue;
+      let hasUp = false;
+      let hasDown = false;
+      for (let j = 0; j < control.options.length; j++) {
+        const kind = this.airerMotionKindFromLabel(control.options[j]);
+        if (kind === 'up') hasUp = true;
+        if (kind === 'down') hasDown = true;
+      }
+      if (hasUp && hasDown) return true;
+    }
+    return false;
+  }
+
+  private airerServiceHasPositionSlider(siid: number): boolean {
+    const all = this.controls.concat(this.extendedControls);
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (control.siid === siid && control.readable && this.isAirerPositionSlider(control)) return true;
+    }
+    return false;
+  }
+
+  private findAirerMotorControl(): PropertyControlDescriptor | null {
+    const all = this.controls.concat(this.extendedControls);
+    // 原版本按“电机”标签找到电机控制。先保留这个稳定路径，避免因厂商用“升高/降低”等文案
+    // 而不是“上升/下降”导致整块方向控制消失。
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (!control.writable || control.type !== CapabilityControlType.SELECT || control.options.length === 0) continue;
+      const label = control.label.toLowerCase();
+      if ((label.includes('电机') || label.includes('motor')) &&
+        !label.includes('状态') && !label.includes('status')) {
+        return control;
       }
     }
-    return undefined;
+    let best: PropertyControlDescriptor | null = null;
+    let bestScore = -9999;
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (!control.writable || control.type !== CapabilityControlType.SELECT || control.options.length === 0) continue;
+      const label = control.label.toLowerCase();
+      if (label.includes('状态') || label.includes('status')) continue;
+      let hasUp = false;
+      let hasDown = false;
+      for (let j = 0; j < control.options.length; j++) {
+        const kind = this.airerMotionKindFromLabel(control.options[j]);
+        if (kind === 'up') hasUp = true;
+        if (kind === 'down') hasDown = true;
+      }
+      if (!hasUp || !hasDown) continue;
+      let score = 0;
+      if (control.label.includes('电机') || label.includes('motor')) score += 6;
+      if (!control.readable) score += 3;
+      if (this.airerServiceHasStatus(control.siid)) score += 4;
+      if (this.airerServiceHasPositionSlider(control.siid)) score += 2;
+      if (score > bestScore) {
+        best = control;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  private findAirerStatusControl(): PropertyControlDescriptor | null {
+    const motor = this.findAirerMotorControl();
+    const all = this.controls.concat(this.extendedControls);
+    let fallback: PropertyControlDescriptor | null = null;
+    let fallbackScore = -9999;
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (!control.readable || control.options.length === 0) continue;
+      let hasUp = false;
+      let hasDown = false;
+      for (let j = 0; j < control.options.length; j++) {
+        const kind = this.airerMotionKindFromLabel(control.options[j]);
+        if (kind === 'up') hasUp = true;
+        if (kind === 'down') hasDown = true;
+      }
+      if (!hasUp || !hasDown) continue;
+      if (motor !== null && control.siid === motor.siid) return control;
+      const label = control.label.toLowerCase();
+      let score = 0;
+      if (label.includes('工作状态') || label.includes('状态') || label.includes('status')) score += 10;
+      if (motor !== null && control.siid === motor.siid) score += 5;
+      if (score > fallbackScore) {
+        fallback = control;
+        fallbackScore = score;
+      }
+    }
+    return fallback;
+  }
+
+  private currentAirerMotionKind(): string {
+    const status = this.findAirerStatusControl();
+    if (status === null) return '';
+    const value = this.getValue(status);
+    if (value === undefined || value === null) return '';
+    for (let i = 0; i < status.optionValues.length; i++) {
+      if (String(status.optionValues[i]) === String(value)) {
+        return this.airerMotionKindFromLabel(status.options[i]);
+      }
+    }
+    return '';
+  }
+
+  private airerExtraControls(): PropertyControlDescriptor[] {
+    const standard: string[] = [];
+    const motor = this.findAirerMotorControl();
+    const target = this.findAirerTargetPositionControl();
+    const brightness = this.findAirerControl('亮度', true);
+    if (motor !== null) standard.push(this.cardControlKey(motor));
+    if (target !== null) standard.push(this.cardControlKey(target));
+    if (this.powerControlList.length > 0) standard.push(this.cardControlKey(this.powerControlList[0]));
+    if (brightness !== null) standard.push(this.cardControlKey(brightness));
+    return this.selectedPropertyControls().filter((control: PropertyControlDescriptor): boolean =>
+      standard.indexOf(this.cardControlKey(control)) < 0);
+  }
+
+  private isAirerPositionSlider(control: PropertyControlDescriptor): boolean {
+    if (control.type !== CapabilityControlType.SLIDER && control.type !== CapabilityControlType.TEMPERATURE &&
+      control.type !== CapabilityControlType.VOLUME && control.type !== CapabilityControlType.READOUT) return false;
+    return control.label.includes('位置') || control.label.toLowerCase().includes('position');
+  }
+
+  private findAirerCurrentPositionControl(): PropertyControlDescriptor | null {
+    const motor = this.findAirerMotorControl();
+    const all = this.controls.concat(this.extendedControls);
+    let best: PropertyControlDescriptor | null = null;
+    let bestScore = -9999;
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (!control.readable || !this.isAirerPositionSlider(control)) continue;
+      const label = control.label.toLowerCase();
+      let score = 0;
+      if (motor !== null && control.siid === motor.siid) score += 20;
+      if (label.includes('当前') || label.includes('current') || label.includes('实际') || label.includes('actual')) score += 12;
+      if (!control.writable) score += 3;
+      if (label.includes('目标') || label.includes('target') || label.includes('设定') || label.includes('set')) score -= 8;
+      if (label.includes('起点') || label.includes('终点') || label.includes('start') ||
+        label.includes('end') || label.includes('motion')) score -= 20;
+      score += 1;
+      if (score > bestScore) {
+        best = control;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  private findAirerTargetPositionControl(): PropertyControlDescriptor | null {
+    const current = this.findAirerCurrentPositionControl();
+    const motor = this.findAirerMotorControl();
+    const all = this.controls.concat(this.extendedControls);
+    let best: PropertyControlDescriptor | null = null;
+    let bestScore = -9999;
+    for (let i = 0; i < all.length; i++) {
+      const control = all[i];
+      if (!control.writable || !this.isAirerPositionSlider(control)) continue;
+      if (current !== null && control.siid === current.siid && control.piid === current.piid) continue;
+      const label = control.label.toLowerCase();
+      if (label.includes('起点') || label.includes('终点') || label.includes('start') ||
+        label.includes('end') || label.includes('motion')) continue;
+      let score = 0;
+      if (motor !== null && control.siid === motor.siid) score += 20;
+      if (label.includes('目标') || label.includes('target') || label.includes('设定') || label.includes('set')) score += 10;
+      if (score > bestScore) {
+        best = control;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  private airerMotorMatchScore(option: string, keyword: string): number {
+    return airerMotorMatchScore(option, keyword);
+  }
+
+  private airerMotorValue(control: PropertyControlDescriptor, kind: string): Object | undefined {
+    return airerMotorValue(control, kind);
+  }
+
+  private airerStatusKindFromValue(value: Object | undefined): string {
+    const status = this.findAirerStatusControl();
+    if (status === null || value === undefined || value === null) return '';
+    for (let i = 0; i < status.optionValues.length; i++) {
+      if (String(status.optionValues[i]) === String(value)) {
+        return this.airerMotionKindFromLabel(status.options[i]);
+      }
+    }
+    return '';
+  }
+
+  private startAirerFastPolling(resetStart: boolean = true): void {
+    if (this.airerFastPollTimer >= 0) {
+      if (resetStart) {
+        this.airerPollStartedAt = Date.now();
+      }
+      return;
+    }
+    this.airerFastPolling = true;
+    this.airerPollStartedAt = Date.now();
+    this.airerFastPollTimer = setInterval(() => {
+      this.fastPollAirer();
+    }, 300);
+    this.fastPollAirer();
+  }
+
+  private stopAirerFastPolling(): void {
+    if (this.airerFastPollTimer >= 0) {
+      clearInterval(this.airerFastPollTimer);
+      this.airerFastPollTimer = -1;
+    }
+    this.airerFastPolling = false;
+    this.airerFastPollInFlight = false;
+  }
+
+  private stopAirerSmooth(): void {
+    if (this.airerSmoothTimer >= 0) {
+      clearInterval(this.airerSmoothTimer);
+      this.airerSmoothTimer = -1;
+    }
+  }
+
+  private startAirerSmooth(): void {
+    if (this.airerSmoothTimer >= 0) return;
+    this.airerSmoothTimer = setInterval(() => {
+      const target = this.airerSmoothTarget;
+      if (target === undefined) {
+        this.stopAirerSmooth();
+        return;
+      }
+      const current = this.airerDisplayPosition;
+      if (current === undefined) {
+        this.airerDisplayPosition = target;
+        this.stopAirerSmooth();
+        return;
+      }
+      const delta = target - current;
+      if (Math.abs(delta) < 0.08) {
+        this.airerDisplayPosition = target;
+        this.stopAirerSmooth();
+        return;
+      }
+      const eased = delta * 0.24;
+      const step = Math.abs(eased) < 0.2 ? Math.sign(delta) * Math.min(Math.abs(delta), 0.2) : eased;
+      this.airerDisplayPosition = current + step;
+    }, 40);
+  }
+
+  private aimAirerSmoothPosition(value: number, animate: boolean): void {
+    const clamped = Math.max(0, Math.min(100, value));
+    if (!animate || (this.airerSmoothTimer < 0 && this.airerDisplayPosition === undefined)) {
+      this.airerDisplayPosition = clamped;
+      this.airerSmoothTarget = clamped;
+      return;
+    }
+    if (this.airerDisplayPosition === undefined || Math.abs((this.airerDisplayPosition as number) - clamped) < 0.05) {
+      this.airerDisplayPosition = clamped;
+      this.airerSmoothTarget = clamped;
+      return;
+    }
+    this.airerSmoothTarget = clamped;
+    this.startAirerSmooth();
+  }
+
+  private onAirerValuesRefreshed(): void {
+    const position = this.findAirerCurrentPositionControl() ?? this.findAirerTargetPositionControl();
+    if (position !== null) {
+      const raw = this.getValue(position);
+      if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) {
+        const next = Number(raw);
+        const animate = this.airerFastPolling || this.airerSmoothTimer >= 0;
+        this.aimAirerSmoothPosition(next, animate);
+      }
+    }
+    const statusKind = this.currentAirerMotionKind();
+    if (statusKind === 'up' || statusKind === 'down') {
+      this.airerMotionKind = statusKind;
+      this.airerObservedMoving = true;
+      if (!this.airerFastPolling) {
+        this.startAirerFastPolling();
+      }
+    } else if (statusKind === 'pause' && this.airerMotionKind.length === 0) {
+      this.airerMotionKind = 'pause';
+    } else if (this.airerMotionKind.length === 0) {
+      this.airerMotionKind = 'pause';
+    }
+  }
+
+  private prepareAirerCommand(kind: string): void {
+    const wasMoving = this.airerMotionKind === 'up' || this.airerMotionKind === 'down';
+    if (kind === 'up' || kind === 'down') {
+      this.airerMotionKind = kind;
+      this.airerObservedMoving = false;
+      this.airerStablePositionPolls = 0;
+      this.airerLastPolledPosition = undefined;
+      this.startAirerFastPolling();
+      return;
+    }
+    this.airerMotionKind = 'pause';
+    if (wasMoving || this.airerFastPolling) {
+      this.airerObservedMoving = true;
+      this.airerPollStartedAt = Date.now();
+      if (!this.airerFastPolling) {
+        this.startAirerFastPolling();
+      }
+    }
+  }
+
+  private async fastPollAirer(): Promise<void> {
+    if (this.airerFastPollInFlight || !this.isPageAlive || this.offline || this.controller === null) return;
+    const status = this.findAirerStatusControl();
+    const position = this.findAirerCurrentPositionControl() ?? this.findAirerTargetPositionControl();
+    const params: DevicePropertyParam[] = [];
+    if (status !== null && status.readable) {
+      params.push({ did: this.did, siid: status.siid, piid: status.piid });
+    }
+    if (position !== null && position.readable &&
+      (status === null || position.siid !== status.siid || position.piid !== status.piid)) {
+      params.push({ did: this.did, siid: position.siid, piid: position.piid });
+    }
+    if (params.length === 0) {
+      this.airerObservedMoving = false;
+      this.stopAirerFastPolling();
+      return;
+    }
+    this.airerFastPollInFlight = true;
+    try {
+      const results = await this.controller.getProperties(this.did, params);
+      if (!this.isPageAlive) return;
+      let statusValue: Object | undefined = undefined;
+      let positionValue: Object | undefined = undefined;
+      for (let i = 0; i < results.length; i++) {
+        const result = results[i];
+        this.updateValueState(`${result.siid}.${result.piid}`, result.value);
+        if (status !== null && result.siid === status.siid && result.piid === status.piid) {
+          statusValue = result.value;
+        }
+        if (position !== null && result.siid === position.siid && result.piid === position.piid) {
+          positionValue = result.value;
+        }
+      }
+      if (positionValue !== undefined && positionValue !== null && Number.isFinite(Number(positionValue))) {
+        const nextPosition = Number(positionValue);
+        const previous = this.airerLastPolledPosition;
+        if (previous === undefined || Math.abs(nextPosition - previous) > 0.05) {
+          if (previous !== undefined) {
+            this.airerObservedMoving = true;
+            this.airerStablePositionPolls = 0;
+            if (this.airerMotionKind !== 'pause') {
+              this.airerMotionKind = nextPosition >= previous ? 'up' : 'down';
+            }
+          }
+          this.airerLastPolledPosition = nextPosition;
+        } else {
+          this.airerStablePositionPolls++;
+        }
+        this.aimAirerSmoothPosition(nextPosition, true);
+      } else {
+        this.airerStablePositionPolls++;
+      }
+      const kind = this.airerStatusKindFromValue(statusValue);
+      if (kind === 'up' || kind === 'down') {
+        this.airerMotionKind = kind;
+        this.airerObservedMoving = true;
+        this.airerStablePositionPolls = 0;
+      } else if (kind === 'pause') {
+        if ((this.airerObservedMoving && this.airerStablePositionPolls >= 1) ||
+          Date.now() - this.airerPollStartedAt >= 2500) {
+          this.airerMotionKind = 'pause';
+          this.stopAirerFastPolling();
+          return;
+        }
+      } else if (Date.now() - this.airerPollStartedAt >= 1200 && this.airerStablePositionPolls >= 2) {
+        this.airerMotionKind = 'pause';
+        this.stopAirerFastPolling();
+        return;
+      }
+      if (Date.now() - this.airerPollStartedAt >= 15000) {
+        this.airerMotionKind = 'pause';
+        this.stopAirerFastPolling();
+      }
+    } catch (err) {
+      Logger.warn('airer fast poll failed: %{public}s', String(err));
+    } finally {
+      this.airerFastPollInFlight = false;
+    }
   }
 
   @Builder
   airerLayout() {
     Column({ space: 14 }) {
-      if (this.findAirerControl('电机') !== null) {
-        this.airerMotorCard(this.findAirerControl('电机') as PropertyControlDescriptor)
+      if (this.findAirerMotorControl() !== null &&
+        this.isCardSelected(this.findAirerMotorControl() as PropertyControlDescriptor)) {
+        this.airerMotorCard(this.findAirerMotorControl() as PropertyControlDescriptor)
       }
-      if (this.findAirerControl('位置', false, true) !== null) {
-        this.airerSliderCard(this.findAirerControl('位置', false, true) as PropertyControlDescriptor)
+      // 只保留一个位置滑块：运行时显示当前实际位置，拖动时写入设定位置。
+      if (this.findAirerTargetPositionControl() !== null &&
+        this.isCardSelected(this.findAirerTargetPositionControl() as PropertyControlDescriptor)) {
+        this.airerPositionCard(this.findAirerTargetPositionControl() as PropertyControlDescriptor)
       }
-      if (this.powerControlList.length > 0) {
+      if (this.powerControlList.length > 0 && this.isCardSelected(this.powerControlList[0])) {
         this.powerCard(this.powerControlList[0])
       }
-      if (this.findAirerControl('亮度', true) !== null) {
+      if (this.findAirerControl('亮度', true) !== null &&
+        this.isCardSelected(this.findAirerControl('亮度', true) as PropertyControlDescriptor)) {
         this.airerSliderCard(this.findAirerControl('亮度', true) as PropertyControlDescriptor)
+      }
+      if (this.airerExtraControls().length > 0) {
+        Flex({
+          wrap: FlexWrap.Wrap,
+          justifyContent: FlexAlign.SpaceBetween,
+          alignItems: ItemAlign.Start
+        }) {
+          ForEach(this.airerExtraControls(), (control: PropertyControlDescriptor) => {
+            if (control.type === CapabilityControlType.TOGGLE) {
+              this.toggleRowCard(control)
+            } else {
+              this.singleControlCard(control)
+            }
+          }, (control: PropertyControlDescriptor) => `airer_extra_${control.siid}_${control.piid}`)
+        }
+        .width('100%')
       }
     }
     .width('100%')
@@ -4326,9 +5431,9 @@ export struct DeviceDetailPage {
   @Builder
   airerMotorCard(control: PropertyControlDescriptor) {
     Row({ space: 8 }) {
-      this.airerMotorButton(control, '上升', $r('sys.symbol.chevron_up'), 'up')
+      this.airerMotorButton(control, '升高', $r('sys.symbol.chevron_up'), 'up')
       this.airerMotorButton(control, '暂停', $r('sys.symbol.pause'), 'pause')
-      this.airerMotorButton(control, '下降', $r('sys.symbol.chevron_down'), 'down')
+      this.airerMotorButton(control, '降低', $r('sys.symbol.chevron_down'), 'down')
     }
     .width('100%')
     .padding(16)
@@ -4346,15 +5451,19 @@ export struct DeviceDetailPage {
   airerMotorButton(control: PropertyControlDescriptor, label: string, icon: Resource, kind: string) {
     Column({ space: 8 }) {
       Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph(icon).fontSize(20).fontColor([HwColor.textSecondary])
+        SymbolGlyph(icon)
+          .fontSize(20)
+          .fontColor([this.airerMotionKind === kind ? Color.White : HwColor.textSecondary])
       }
       .width(48)
       .height(48)
       .borderRadius(24)
-      .backgroundColor(this.isDarkMode ? '#222C37' : '#F0F4F8')
+      .backgroundColor(this.airerMotionKind === kind ? HwColor.primary :
+        (this.isDarkMode ? '#222C37' : '#F0F4F8'))
       Text(label)
+        .fontWeight(this.airerMotionKind === kind ? FontWeight.Medium : this.appFontWeight())
         .fontSize(14)
-        .fontColor(HwColor.textSecondary)
+        .fontColor(this.airerMotionKind === kind ? HwColor.primary : HwColor.textSecondary)
     }
     .layoutWeight(1)
     .alignItems(HorizontalAlign.Center)
@@ -4363,9 +5472,30 @@ export struct DeviceDetailPage {
       const value = this.airerMotorValue(control, kind);
       if (value !== undefined) {
         Haptic.soft();
+        this.prepareAirerCommand(kind);
         this.setValue(control, value);
       }
     })
+  }
+
+  @Builder
+  airerPositionCard(control: PropertyControlDescriptor) {
+    Column() {
+      PropertyControl({
+        control: control,
+        value: this.airerDisplayPosition !== undefined ? this.airerDisplayPosition : this.getValue(control),
+        cardRadius: HwRadius.large,
+        busy: this.writingProperties.includes(`${control.siid}.${control.piid}`),
+        onChanged: (value: Object) => {
+          if (Number.isFinite(Number(value))) {
+            this.aimAirerSmoothPosition(Number(value), false);
+            this.startAirerFastPolling();
+          }
+          this.setValue(control, value);
+        }
+      })
+    }
+    .width('100%')
   }
 
   @Builder
@@ -4374,6 +5504,7 @@ export struct DeviceDetailPage {
       PropertyControl({
         control: control,
         value: this.getValue(control),
+        cardRadius: HwRadius.large,
         busy: this.writingProperties.includes(`${control.siid}.${control.piid}`),
         onChanged: (value: Object) => {
           this.setValue(control, value);
@@ -4388,17 +5519,63 @@ export struct DeviceDetailPage {
     if (controls.length === 1) {
       this.powerCard(controls[0])
     } else {
-      Row({ space: 8 }) {
-        ForEach(controls, (control: PropertyControlDescriptor) => {
-          Column() {
-            this.channelPowerCard(control)
+      Column({ space: 10 }) {
+        Row({ space: 8 }) {
+          ForEach(controls, (control: PropertyControlDescriptor) => {
+            Column() {
+              this.channelPowerCard(control)
+            }
+            .layoutWeight(1)
+          }, (control: PropertyControlDescriptor) => `${control.siid}.${control.piid}`)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+
+        if (this.batchPowerTargets(controls).length > 0) {
+          Row({ space: 8 }) {
+            this.batchPowerButton('全开', $r('sys.symbol.checkmark_circle'), true, controls)
+            this.batchPowerButton('全关', $r('sys.symbol.minus_circle'), false, controls)
           }
-          .layoutWeight(1)
-        }, (control: PropertyControlDescriptor) => `${control.siid}.${control.piid}`)
+          .width('100%')
+        }
       }
       .width('100%')
-      .alignItems(VerticalAlign.Top)
     }
+  }
+
+  @Builder
+  batchPowerButton(label: string, icon: Resource, target: boolean, controls: PropertyControlDescriptor[]) {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph(icon)
+          .fontSize(24)
+          .fontColor([HwColor.primary])
+      }
+      .width(44)
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor(HwColor.accentFill)
+
+      Text(label)
+        .fontFamily(this.appFontFamily(label))
+        .fontWeight(FontWeight.Medium)
+        .fontSize(16)
+        .fontColor(HwColor.textPrimary)
+    }
+    .layoutWeight(1)
+    .height(72)
+    .padding({ left: 16, right: 16 })
+    .borderRadius(HwRadius.large)
+    .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
+    .onClick(() => {
+      this.setBatchPower(controls, target);
+    })
   }
 
   @Builder
@@ -4411,26 +5588,27 @@ export struct DeviceDetailPage {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
         .textAlign(TextAlign.Center)
-      Text(this.powerState(control) === undefined ? (control.readable ? '状态未知' : '仅发送指令') :
-        (this.writingProperties.includes(`${control.siid}.${control.piid}`) ? '同步中' :
-        (this.powerState(control) ? '已开启' : '已关闭')))
+      Text(this.isWirelessPowerControl(control) ? '单击' :
+        (this.powerState(control) === undefined ? (control.readable ? '状态未知' : '仅发送指令') :
+          (this.powerState(control) ? '已开启' : '已关闭')))
         .fontSize(19)
         .fontWeight(FontWeight.Bold)
-        .fontColor(this.powerState(control) ? HwColor.textPrimary : HwColor.textSecondary)
+        .fontColor(this.isWirelessPowerControl(control) || this.powerState(control) ? HwColor.textPrimary : HwColor.textSecondary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
         .textAlign(TextAlign.Center)
       Stack({ alignContent: Alignment.Center }) {
-        SymbolGlyph($r('sys.symbol.power'))
+        SymbolGlyph(this.isWirelessPowerControl(control) ? $r('sys.symbol.hand_tap') : $r('sys.symbol.power'))
           .fontSize(18)
-          .fontColor([this.powerState(control) === true ? Color.White : HwColor.textSecondary])
+          .fontColor([this.isWirelessPowerControl(control) ? HwColor.primary :
+            (this.powerState(control) === true ? Color.White : HwColor.textSecondary)])
       }
       .width(42)
       .height(42)
       .borderRadius(21)
-      .backgroundColor(this.powerState(control) === true ? HwColor.primary :
-        (this.isDarkMode ? '#2C3744' : '#EAF0F5'))
+      .backgroundColor(this.isWirelessPowerControl(control) ? HwColor.accentFill :
+        (this.powerState(control) === true ? HwColor.primary : (this.isDarkMode ? '#2C3744' : '#EAF0F5')))
     }
     .width('100%')
     .padding(12)
@@ -4446,9 +5624,9 @@ export struct DeviceDetailPage {
     .enabled(control.writable && !this.writingProperties.includes(`${control.siid}.${control.piid}`))
     .onClick(() => {
       const state = this.powerState(control);
-      if (state !== undefined) {
+      if (this.isWirelessPowerControl(control) || state !== undefined) {
         Haptic.soft();
-        this.setValue(control, !state);
+        this.setValue(control, this.isWirelessPowerControl(control) ? true : !state);
       }
     })
   }
@@ -4461,14 +5639,18 @@ export struct DeviceDetailPage {
           .fontSize(14)
           .fontColor(HwColor.textSecondary)
           .maxLines(1)
-        if (this.powerState(control) === undefined) {
+        if (this.isWirelessPowerControl(control)) {
+          Text('单击操作')
+            .fontSize(28)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(HwColor.textPrimary)
+        } else if (this.powerState(control) === undefined) {
           Text(control.readable ? '状态未知' : '仅发送指令')
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor(HwColor.textPrimary)
         } else {
-          Text(this.writingProperties.includes(`${control.siid}.${control.piid}`) ? '同步中' :
-            (this.powerState(control) ? '已开启' : '已关闭'))
+          Text(this.powerState(control) ? '已开启' : '已关闭')
             .fontSize(28)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.powerState(control) ? HwColor.textPrimary : HwColor.textSecondary)
@@ -4478,19 +5660,16 @@ export struct DeviceDetailPage {
       .alignItems(HorizontalAlign.Start)
 
       Stack({ alignContent: Alignment.Center }) {
-        if (this.writingProperties.includes(`${control.siid}.${control.piid}`)) {
-          LoadingProgress().width(24).height(24).color(HwColor.primary)
-        } else {
-          SymbolGlyph($r('sys.symbol.power'))
-            .fontSize(26)
-            .fontColor([this.powerState(control) === true ? Color.White : HwColor.textSecondary])
-        }
+        SymbolGlyph(this.isWirelessPowerControl(control) ? $r('sys.symbol.hand_tap') : $r('sys.symbol.power'))
+          .fontSize(26)
+          .fontColor([this.isWirelessPowerControl(control) ? HwColor.primary :
+            (this.powerState(control) === true ? Color.White : HwColor.textSecondary)])
       }
       .width(56)
       .height(56)
       .borderRadius(28)
-      .backgroundColor(this.powerState(control) === true ? HwColor.primary :
-        (this.isDarkMode ? '#2C3744' : '#EAF0F5'))
+      .backgroundColor(this.isWirelessPowerControl(control) ? HwColor.accentFill :
+        (this.powerState(control) === true ? HwColor.primary : (this.isDarkMode ? '#2C3744' : '#EAF0F5')))
     }
     .width('100%')
     .padding(20)
@@ -4509,8 +5688,8 @@ export struct DeviceDetailPage {
       true
     ))
     .smartGestureShortcut({ action: GestureShortcut.PRIMARY })
-    .accessibilityDescription(this.powerState(control) === undefined ? '' :
-      (this.powerState(control) ? '轻触关闭' : '轻触开启'))
+    .accessibilityDescription(this.isWirelessPowerControl(control) ? '轻触发送单击操作' :
+      (this.powerState(control) === undefined ? '' : (this.powerState(control) ? '轻触关闭' : '轻触开启')))
     .enabled(control.writable && !this.writingProperties.includes(`${control.siid}.${control.piid}`))
     .onClick(() => {
       const state = this.powerState(control);
@@ -4518,7 +5697,7 @@ export struct DeviceDetailPage {
         return;
       }
       Haptic.soft();
-      this.setValue(control, state === undefined ? true : !state);
+      this.setValue(control, this.isWirelessPowerControl(control) ? true : (state === undefined ? true : !state));
     })
   }
 
@@ -4561,7 +5740,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(HwSpace.lg)
-    .borderRadius(HwRadius.card)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -4613,7 +5792,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(HwSpace.md)
-    .borderRadius(HwRadius.card)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
   }
@@ -4637,7 +5816,7 @@ export struct DeviceDetailPage {
     }
     .width('100%')
     .padding(HwSpace.md)
-    .borderRadius(HwRadius.card)
+    .borderRadius(HwRadius.large)
     .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
     .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
     .border({
@@ -4655,62 +5834,64 @@ export struct DeviceDetailPage {
   // 动作区：仅在「动作」页签下展示，集中收纳设备 spec 声明的动作（aiid）。
   @Builder
   advancedActionsSection() {
-    Column({ space: 12 }) {
-      ForEach(this.actions, (action: ActionControlDescriptor) => {
+    Column() {
+      ForEach(this.actions, (action: ActionControlDescriptor, index?: number) => {
+        if ((index ?? 0) > 0) {
+          Divider()
+            .color(this.isDarkMode ? '#26303B' : '#EFF2F6')
+            .margin({ left: 16, right: 16 })
+        }
         this.actionItem(action)
       }, (action: ActionControlDescriptor) => `${action.siid}.${action.aiid}`)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .borderRadius(HwRadius.large)
+    .backgroundColor(MijiaOverviewCard)
+    .clip(true)
   }
 
-  // 单个动作：标题 + 实时参数摘要 + 参数控件 + 执行按钮合并为一张自解释卡片
+  // 单个动作：标题 + 参数摘要 + 参数控件 + 右侧执行文字，作为系统设置式分组卡片的一行
   @Builder
   actionItem(action: ActionControlDescriptor) {
-    Column({ space: 12 }) {
-      Row({ space: 12 }) {
-        SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(20).fontColor([HwColor.primary])
-        Column({ space: 3 }) {
-          Text(action.label)
-            .fontFamily(this.appFontFamily(action.label))
-            .fontWeight(this.appFontWeight())
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MijiaOverviewCardText)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.actionSummary(action))
-            .fontFamily(this.appFontFamily(this.actionSummary(action)))
-            .fontWeight(this.appFontWeight())
-            .fontSize(12)
-            .fontColor(HwColor.textSecondary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+      Column({ space: 10 }) {
+        Row({ space: 10 }) {
+          Column({ space: 3 }) {
+            Text(action.label)
+              .fontFamily(this.appFontFamily(action.label))
+              .fontWeight(FontWeight.Medium)
+              .fontSize(16)
+              .fontColor(MijiaOverviewCardText)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.actionSummary(action))
+              .fontFamily(this.appFontFamily(this.actionSummary(action)))
+              .fontWeight(this.appFontWeight())
+              .fontSize(12)
+              .fontColor(HwColor.textSecondary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
 
-        this.actionExecuteButton(action)
+          this.actionExecuteButton(action)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        ForEach(action.arguments, (arg: ActionArgumentDescriptor) => {
+          this.actionArgumentEditor(action, arg)
+        }, (arg: ActionArgumentDescriptor) => `${arg.piid}`)
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      ForEach(action.arguments, (arg: ActionArgumentDescriptor) => {
-        this.actionArgumentEditor(action, arg)
-      }, (arg: ActionArgumentDescriptor) => `${arg.piid}`)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(HwSpace.md)
-    .borderRadius(HwRadius.card)
-    .backgroundColor(MijiaOverviewCard)
-    .border({ width: 1, color: '#24FFFFFF' })
-    .clip(true)
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
   }
 
   @Builder
   actionExecuteButton(action: ActionControlDescriptor) {
-    Row({ space: 5 }) {
+    Row({ space: 6 }) {
       if (this.actionLoadingKey === `${action.siid}.${action.aiid}`) {
         LoadingProgress()
           .width(14)
@@ -4720,21 +5901,18 @@ export struct DeviceDetailPage {
           .fontFamily(this.appFontFamily('执行中'))
           .fontWeight(this.appFontWeight())
           .fontSize(14)
-          .fontColor(HwColor.accentText)
+          .fontColor(HwColor.primary)
       } else {
-        SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(16).fontColor([HwColor.primary])
         Text('执行')
           .fontFamily(this.appFontFamily('执行'))
-          .fontWeight(this.appFontWeight())
-          .fontSize(14)
-          .fontColor(HwColor.accentText)
+          .fontWeight(FontWeight.Medium)
+          .fontSize(15)
+          .fontColor(HwColor.primary)
       }
     }
     .alignItems(VerticalAlign.Center)
-    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-    .borderRadius(22)
-    .height(44)
-    .backgroundColor(HwColor.accentFill)
+    .height(36)
+    .padding({ left: 10, right: 4 })
     .enabled(this.actionLoadingKey.length === 0 && action.arguments.length === action.argumentPiids.length)
     .accessibilityText('执行' + action.label)
     .onClick(() => {
@@ -4962,7 +6140,7 @@ export struct DeviceDetailPage {
               }
               .width('100%')
               .padding(16)
-              .borderRadius(20)
+              .borderRadius(HwRadius.large)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
               .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
               .border({
@@ -5025,8 +6203,8 @@ export struct DeviceDetailPage {
                 this.airerLayout()
               }
 
-              if (this.powerControlList.length > 0 && !this.isAirerDevice()) {
-                this.powerCard(this.powerControlList[0])
+              if (this.selectedPowerControl() !== null && !this.isAirerDevice()) {
+                this.powerCard(this.selectedPowerControl() as PropertyControlDescriptor)
               }
 
               if (this.detailKind === 'tank') {
@@ -5046,12 +6224,13 @@ export struct DeviceDetailPage {
                 }, (section: DeviceControlSection) => section.id === -1 ? `buttons_${this.deviceNameVersion}` : `section_${section.id}`)
               }
 
-              if (this.detailKind.length === 0 && this.selectControlList.length > 0 && !this.isAirerDevice()) {
-                ForEach(this.selectControlList, (select: PropertyControlDescriptor) => {
+              if (this.detailKind.length === 0 && this.selectedSelectControls().length > 0 && !this.isAirerDevice()) {
+                ForEach(this.selectedSelectControls(), (select: PropertyControlDescriptor) => {
                   PropertyControl({
                     control: select,
                     value: this.getValue(select),
                     compact: false,
+                    cardRadius: HwRadius.large,
                     busy: this.writingProperties.includes(`${select.siid}.${select.piid}`),
                     onChanged: (value: Object) => {
                       this.setValue(select, value);
@@ -5060,16 +6239,16 @@ export struct DeviceDetailPage {
                 }, (select: PropertyControlDescriptor) => `sel_${select.siid}_${select.piid}`)
               }
 
-              if (this.detailKind.length === 0 && this.smallControlList.length > 0 && !this.isAirerDevice()) {
+              if (this.detailKind.length === 0 && this.selectedSmallControls().length > 0 && !this.isAirerDevice()) {
                 Flex({
                   wrap: FlexWrap.Wrap,
                   justifyContent: FlexAlign.SpaceBetween,
                   alignItems: ItemAlign.Start
                 }) {
-                  ForEach(this.buildLayoutItems(this.smallControlList), (item: ControlLayoutItem) => {
+                  ForEach(this.buildLayoutItems(this.selectedSmallControls()), (item: ControlLayoutItem) => {
                     if (item.kind === 'group') {
                       this.readoutGroupCard(item.controls)
-                    } else if (this.isIndicatorToggle(item.controls[0])) {
+                    } else if (item.controls[0].type === CapabilityControlType.TOGGLE) {
                       this.toggleRowCard(item.controls[0])
                     } else if (this.shouldUseLightingPowerCard(item.controls[0])) {
                       this.powerCard(item.controls[0])
@@ -5081,9 +6260,9 @@ export struct DeviceDetailPage {
                 .width('100%')
               }
 
-              if (this.detailKind.length === 0 && this.readoutControlList.length > 0 && !this.isAirerDevice() &&
-                this.anyReadableValue(this.readoutControlList)) {
-                this.readoutSummaryCard(this.readoutControlList)
+              if (this.detailKind.length === 0 && this.selectedReadoutControls().length > 0 && !this.isAirerDevice() &&
+                this.anyReadableValue(this.selectedReadoutControls())) {
+                this.readoutSummaryCard(this.selectedReadoutControls())
               }
 
               if (this.showPowerInfo) {
@@ -5159,7 +6338,7 @@ export struct DeviceDetailPage {
                 .alignItems(HorizontalAlign.Start)
                 .width('100%')
                 .padding(HwSpace.lg)
-                .borderRadius(HwRadius.card)
+                .borderRadius(HwRadius.large)
                 .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
                 .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
                 .border({
@@ -5190,6 +6369,17 @@ export struct DeviceDetailPage {
               .opacity(this.offline ? 0.45 : 1)
             }
 
+            // 编辑入口与卡片一起随页面滚动，放在卡片列表最底部；
+            // 不放进离线禁用的卡片容器，设备离线时仍可调整卡片。
+            if (this.allPropertyControls().length > 0) {
+              Row() {
+                this.cardEditCapsule()
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .margin({ top: 2, bottom: 2 })
+            }
+
             Blank()
               .height(this.navigationBarHeight + 24)
           }
@@ -5212,12 +6402,7 @@ export struct DeviceDetailPage {
       .width('100%')
       .height('100%')
       .backgroundColor(Color.Transparent)
-      .bindSheet($$this.showManageSheet, this.manageSheetBuilder(), {
-        height: SheetSize.MEDIUM,
-        dragBar: true,
-        backgroundColor: MijiaSheetBackground,
-        showClose: false
-      })
+      .bindSheet($$this.showManageSheet, this.manageSheetBuilder(), immersiveSheetOptions(SheetSize.FIT_CONTENT))
     }
     .width('100%')
     .height('100%')
@@ -5261,12 +6446,7 @@ export struct DeviceDetailPage {
       }
     })
     .bindToScrollable([this.scroller])
-    .bindSheet($$this.showMoreSheet, this.moreSheetBuilder(), {
-      height: SheetSize.LARGE,
-      dragBar: true,
-      backgroundColor: MijiaSheetBackground,
-      showClose: false
-    })
+    .bindSheet($$this.showMoreSheet, this.moreSheetBuilder(), immersiveSheetOptions(SheetSize.FIT_CONTENT))
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .keyboardShortcut(FunctionKey.ESC, [], () => {
       this.pageInfos.pop();
@@ -5352,8 +6532,8 @@ function deviceMoreMenuBuilder(params: DeviceMoreMenuParams) {
     }
     if (params.hasSettings) {
       MenuItem({
-        content: '更多功能设置',
-        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.gearshape'))
+        content: '设备动作',
+        symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.play'))
       })
         .onClick(() => { params.onSettings(); })
     }

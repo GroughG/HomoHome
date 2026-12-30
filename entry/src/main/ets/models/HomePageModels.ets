@@ -20,6 +20,7 @@ export interface RoomChip {
   name: string;
   roomId: string;
   dids: string[];
+  cardKeys: string[];
   count: number;
 }
 

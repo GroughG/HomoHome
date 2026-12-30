@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { common } from '@kit.AbilityKit';
 import { routerAddress, XiaomiDevice } from '../models/XiaomiHomeModels';
-import { HwColor } from '../utils/DesignTokens';
+import { HwColor, HwRadius } from '../utils/DesignTokens';
 import { RouterStatus } from '../utils/RouterStatus';
 import { MiWifiClient } from '../lan/MiWifiClient';
 import { MiWifiData, MiWifiDevice, MiWifiRadio } from '../lan/MiWifiData';
@@ -183,7 +183,7 @@ export struct RouterPanel {
       } else if (!this.cloudLoading && !this.local && !reading.down && !reading.up && reading.count === undefined) {
         this.note(this.device.online ? '暂无云端读数，可连接局域网查看。' : '云端离线，仍可尝试局域网管理。')
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(20).backgroundColor(HwColor.surface)
+}.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(HwRadius.large).backgroundColor(HwColor.surface)
   }
 
   @Builder
@@ -270,7 +270,7 @@ export struct RouterPanel {
       } else {
         this.note('未读取到 Mesh 信息')
       }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(20).backgroundColor(HwColor.surface)
+}.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(HwRadius.large).backgroundColor(HwColor.surface)
   }
 
   build() {
@@ -288,7 +288,7 @@ export struct RouterPanel {
           .enabled(!!routerAddress(this.host.trim())).width('100%').height(44)
           .fontSize(14).fontColor(HwColor.accentText).backgroundColor(HwColor.accentFill)
           .onClick(() => { this.openRouterSettings(); })
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(20).backgroundColor(HwColor.surface)
+}.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(HwRadius.large).backgroundColor(HwColor.surface)
       if (this.local) { this.network(this.local) }
     }.width('100%')
   }

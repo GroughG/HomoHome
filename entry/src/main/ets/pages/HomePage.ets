@@ -21,8 +21,17 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { HomeCard, homeCardName, homeCards, reportedKey, splitSetting, SwitchChannel, selectedChannels, switchTarget,
-  toggleHomeSwitch } from '../utils/HomeSwitch';
+import { HomeCard, homeCardName, homeCards, reportedKey, splitSetting, SwitchChannel, selectedChannels,
+  switchTarget } from '../utils/HomeSwitch';
+import {
+  isSwitchCategoryDevice,
+  isWirelessModeValue,
+  switchModeCacheKey,
+  switchModePlans,
+  triggerWirelessClick,
+  wirelessPlanForPower,
+  WirelessSwitchPlan
+} from '../utils/SwitchMode';
 import { common } from '@kit.AbilityKit';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
@@ -34,8 +43,9 @@ import {
   hdsMaterial
 } from '@kit.UIDesignKit';
 import { gradientBlurStyle, immersiveLightLevel } from '../utils/NavTitleBar';
+import { SheetTitleBar } from '../components/SheetTitleBar';
 import { RouterStatus, routerMetrics, routerStatus } from '../utils/RouterStatus';
-import { isRouterDevice, isLightDevice, XiaomiDevice, XiaomiHome, XiaomiScene, InfoExcludeOption, LocalScene, ALL_HOMES_ID, ALL_HOMES_NAME } from '../models/XiaomiHomeModels';
+import { isRouterDevice, isLightDevice, XiaomiDevice, XiaomiHome, XiaomiRoom, XiaomiScene, InfoExcludeOption, LocalScene, ALL_HOMES_ID, ALL_HOMES_NAME } from '../models/XiaomiHomeModels';
 import { xiaomiDataService } from '../services/XiaomiDataService';
 import { LocalSceneStore } from '../storage/LocalSceneStore';
 import { FeedbackLogService } from '../services/FeedbackLogService';
@@ -67,9 +77,18 @@ import {
   MijiaSheetBackground
 } from '../utils/DesignTokens';
 import { isCelsiusUnit, celsiusToFahrenheit } from '../utils/TemperatureDisplay';
-import { findPrimaryPower, switchState, translateMiotUnit } from '../components/CapabilityRenderer';
+import {
+  buildServiceControls,
+  CapabilityControlType,
+  findPrimaryPower,
+  PropertyControlDescriptor,
+  resolveServiceDisplayNames,
+  switchState,
+  translateMiotUnit
+} from '../components/CapabilityRenderer';
 import { IconCircleButton } from '../components/IconCircleButton';
-import { HomeSections, homeSections, isTank } from '../utils/HomeLayout';
+import { HomeSections, homeSections, isAirer, isTank } from '../utils/HomeLayout';
+import { airerMotorValue, airerMotionKindFromLabel } from '../utils/AirerControl';
 import { HomeDeviceCard } from '../components/HomeDeviceCard';
 import { HomeLocalSceneCard, HomeCloudSceneCard } from '../components/HomeSceneCard';
 import { HomeCloudMessageCard, HomeDeviceAlertCard } from '../components/HomeAlertCard';
@@ -106,8 +125,10 @@ import {
   cardGlassBorderWidth,
   cardMaterialModifier,
   deviceCardBackground,
+  immersiveSheetOptions,
   pillMaterialModifier,
   safeMaterialModifier,
+  sheetSurfaceGradient,
   surfaceCardBackground
 } from '../utils/SystemMaterial';
 
@@ -123,6 +144,31 @@ const MAX_CONTENT_WIDTH: number = 1080;
 const ROOM_ALL_KEY: string = '__all_rooms__';
 const ROOM_ACTIVE_KEY: string = '__active_on__';
 const ROOM_UNROOMED_KEY: string = '__unroomed__';
+
+interface HomeSwitchPendingState {
+  cardKey: string;
+  did: string;
+  power: DevicePropertyParam;
+  target: boolean;
+  previous: boolean | undefined;
+  attempts: number;
+  generation: number;
+  lastActual: boolean | undefined;
+  sendError: string;
+  timer: number;
+}
+
+interface HomeAirerPlan {
+  motorSiid: number;
+  motorPiid: number;
+  statusSiid: number;
+  statusPiid: number;
+  upValue: Object | undefined;
+  downValue: Object | undefined;
+  stopValue: Object | undefined;
+  statusOptions: string[];
+  statusOptionValues: Object[];
+}
 
 @Entry
 @Component
@@ -239,12 +285,16 @@ struct HomePage {
   @State deviceIconVersion: number = 0;
   @State favoriteDevices: string[] = [];
   @State nameOverrides: Record<string, string> = {};
+  @State roomOverrides: Record<string, string> = {};
   @State deviceSortMode: string = 'smart';
   @State showRenameSheet: boolean = false;
+  @State sheetScrollBodyHeight: number = 200;
   @StorageProp('deviceNameVersion') @Watch('onDeviceNamesChanged') deviceNameVersion: number = 0;
   @State renameChannel: boolean = false;
   @State renameKey: string = '';
   @State renameValue: string = '';
+  @State renameRoomValue: string = '';
+  @State renameRoomOptions: string[] = [];
   private pendingDeviceDid: string = '';
   private infoRefreshTimer: number = -1;
   private lastInfoRefreshAt: number = 0;
@@ -298,8 +348,21 @@ struct HomePage {
   private timerTickerId: number = -1;
   private lastQuickRefreshAt: number = 0;
   private quickRefreshInFlight: boolean = false;
+  private lastSwitchModeRefreshAt: number = 0;
+  private lastSpecLoadAt: number = 0;
+  private switchPlans: Map<string, WirelessSwitchPlan[]> = new Map();
+  private switchModeValues: Map<string, Object> = new Map();
+  private homePendingWrites: Map<string, HomeSwitchPendingState> = new Map();
+  private airerPlans: Map<string, HomeAirerPlan> = new Map();
+  private airerPlanFailed: Set<string> = new Set();
+  @State airerStatusMap: Record<string, string> = {};
+  @State airerBusyDids: string[] = [];
+  private homeStateTimer: number = -1;
+  private homePageVisible: boolean = false;
+  @State quickModeVersion: number = 0;
 
   aboutToAppear(): void {
+    this.homePageVisible = true;
     FeedbackLogService.setCurrentPage('首页');
     this.onBreakpointChange();
     this.localRooms = RoomStore.loadRooms();
@@ -326,6 +389,7 @@ struct HomePage {
     this.loadAccount();
     if (!this.isWearable) {
       this.startInfoRefreshTimer();
+      this.startHomeSilentRefreshTimer();
     }
     this.checkDueTimers();
     this.startTimerTicker();
@@ -345,12 +409,19 @@ struct HomePage {
   }
 
   aboutToDisappear(): void {
+    this.homePageVisible = false;
     this.unsubscribePower?.();
     this.stopInfoRefreshTimer();
+    this.stopHomeSilentRefreshTimer();
+    this.clearHomePendingWrites();
     this.stopTimerTicker();
   }
 
   onPageShow(): void {
+    this.homePageVisible = true;
+    if (this.activeTab === 0) {
+      this.startHomeSilentRefreshTimer();
+    }
     this.localRooms = RoomStore.loadRooms();
     this.loadDeviceOverrides();
     this.rebuildRoomChips();
@@ -361,10 +432,16 @@ struct HomePage {
     this.loadQuickSwitchStates(false);
   }
 
+  onPageHide(): void {
+    this.homePageVisible = false;
+    this.stopHomeSilentRefreshTimer();
+  }
+
   /** 同步本地设备覆盖数据（改名 / 收藏 / 排序模式），详情页修改后返回时刷新 */
   private loadDeviceOverrides(): void {
     this.favoriteDevices = DeviceOverrideStore.loadFavorites();
     this.nameOverrides = DeviceOverrideStore.loadNameOverrides();
+    this.roomOverrides = DeviceOverrideStore.loadRoomOverrides();
     const storedMode = AppSettingsStore.getString('deviceSortMode', '');
     if (storedMode === 'smart' || storedMode === 'name' || storedMode === 'room') {
       this.deviceSortMode = storedMode;
@@ -457,21 +534,23 @@ struct HomePage {
   async loadAccount(): Promise<void> {
     try {
       const auth = await xiaomiDataService.getMijiaAuth();
-      if (auth !== null) {
+      if (auth !== null && auth.userId.length > 0) {
         this.accountUserId = auth.userId;
       }
       const profile = await xiaomiDataService.getUserProfile();
       if (profile !== null) {
-        this.accountNickname = profile.nickname;
-        this.accountAvatarUrl = profile.avatarUrl;
-      } else {
-        this.accountNickname = '';
-        this.accountAvatarUrl = '';
+        if (profile.uid.length > 0) {
+          this.accountUserId = profile.uid;
+        }
+        if (profile.nickname.length > 0) {
+          this.accountNickname = profile.nickname;
+        }
+        if (profile.avatarUrl.length > 0) {
+          this.accountAvatarUrl = profile.avatarUrl;
+        }
       }
     } catch (err) {
-      this.accountUserId = '';
-      this.accountNickname = '';
-      this.accountAvatarUrl = '';
+      Logger.warn('load account profile failed, %{public}s', String(err));
     }
   }
 
@@ -787,34 +866,47 @@ struct HomePage {
   }
 
   /** 首页快捷开关：分批解析未知规格 + 合并批量读取在线设备电源状态 */
-  async loadQuickSwitchStates(force: boolean = true): Promise<void> {
+  async loadQuickSwitchStates(force: boolean = true, minIntervalMs: number = 3000,
+    silent: boolean = false): Promise<void> {
     if (this.quickRefreshInFlight) {
       if (force) this.refreshKeysPending = true;
       return;
     }
     const now = Date.now();
-    if (!force && this.lastQuickRefreshAt > 0 && now - this.lastQuickRefreshAt < 3000) {
+    if (!force && this.lastQuickRefreshAt > 0 && now - this.lastQuickRefreshAt < minIntervalMs) {
       return;
     }
     this.quickRefreshInFlight = true;
     try {
       const onlineDevices: XiaomiDevice[] = [];
       const needSpec: XiaomiDevice[] = [];
+      let airerSpecNeeded = false;
       for (let i = 0; i < this.allVisibleDevices.length; i++) {
         const device = this.allVisibleDevices[i];
         const needsChannels = this.splitChannels.get(device.did)?.length === 0;
+        const needsPlan = device.online && !isRouterDevice(device) && !this.switchPlans.has(device.did) &&
+          isSwitchCategoryDevice(device.urn, device.model, device.name);
+        const needsAirerPlan = device.online && isAirer(device) && !this.airerPlans.has(device.did) &&
+          !this.airerPlanFailed.has(device.did);
+        if (needsAirerPlan) airerSpecNeeded = true;
         if (!device.online) {
           for (const card of this.cardsFor(device)) this.confirmedPower.delete(card.key);
         } else {
           onlineDevices.push(device);
         }
-        if (needsChannels || (device.online && !this.quickPowerProps.has(device.did) && !isRouterDevice(device))) {
+        if (needsChannels || needsPlan || needsAirerPlan ||
+          (device.online && !this.quickPowerProps.has(device.did) && !isRouterDevice(device))) {
           needSpec.push(device);
         }
       }
 
       // 1) 分批解析尚未缓存电源属性的设备规格（最多 4 路并发）
-      if (needSpec.length > 0) {
+      const allowSpecLoad = !silent || airerSpecNeeded || this.lastSpecLoadAt === 0 ||
+        now - this.lastSpecLoadAt >= 15000;
+      let specLoaded = false;
+      if (needSpec.length > 0 && allowSpecLoad) {
+        specLoaded = true;
+        this.lastSpecLoadAt = Date.now();
         const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
         let propsAdded = false;
         const specBatchSize = 4;
@@ -835,6 +927,18 @@ struct HomePage {
               if (power.used) {
                 propsAdded = true;
               }
+              const plans = switchModePlans(spec);
+              if (isSwitchCategoryDevice(device.urn, device.model, device.name) || plans.length > 0) {
+                this.switchPlans.set(device.did, plans);
+              }
+              if (isAirer(device)) {
+                const airerPlan = this.buildHomeAirerPlan(spec);
+                if (airerPlan !== null) {
+                  this.airerPlans.set(device.did, airerPlan);
+                } else {
+                  this.airerPlanFailed.add(device.did);
+                }
+              }
             } catch (_err) {
               // spec 加载失败，下次进入首页重试
             }
@@ -846,7 +950,9 @@ struct HomePage {
         this.persistQuickPowerProps();
       }
 
-      this.updateFilteredDevices();
+      if (!silent || specLoaded) {
+        this.updateFilteredDevices();
+      }
       // 2) 收集所有具备电源开关的在线设备，合并批量读取
       const params: DevicePropertyParam[] = [];
       const deviceByDid = new Map<string, XiaomiDevice>();
@@ -864,6 +970,7 @@ struct HomePage {
         }
       }
 
+      let quickStatesChanged = false;
       if (params.length > 0) {
         const updatedValues = new Map<string, boolean | undefined>();
         let batchUpdated = false;
@@ -876,7 +983,8 @@ struct HomePage {
             for (let j = 0; j < results.length; j++) {
               const item = results[j];
               const key = this.reportKey(item);
-              if (!key || !readVersions.has(key) || this.quickReadVersion.get(key) !== readVersions.get(key)) continue;
+              if (!key || !readVersions.has(key) || this.quickReadVersion.get(key) !== readVersions.get(key) ||
+                this.homePendingWrites.has(key)) continue;
               updatedValues.set(key, switchState(item.value));
               batchUpdated = true;
             }
@@ -903,16 +1011,34 @@ struct HomePage {
             this.confirmedPower.add(key);
             if (val !== undefined) nextStates[key] = val;
           });
-          this.quickPowerStates = nextStates;
-          if (this.selectedRoomKey === ROOM_ACTIVE_KEY) {
-            this.updateFilteredDevices();
+          const previousStates = this.quickPowerStates;
+          let changed = Object.keys(nextStates).length !== Object.keys(previousStates).length;
+          if (!changed) {
+            const keys = Object.keys(nextStates);
+            for (let i = 0; i < keys.length; i++) {
+              if (previousStates[keys[i]] !== nextStates[keys[i]]) {
+                changed = true;
+                break;
+              }
+            }
           }
-          this.syncOnDevicesFromQuickStates();
+          quickStatesChanged = changed;
+          if (changed) {
+            this.quickPowerStates = nextStates;
+            if (this.selectedRoomKey === ROOM_ACTIVE_KEY) {
+              this.updateFilteredDevices();
+            }
+            this.syncOnDevicesFromQuickStates();
+          }
         }
       }
+      await this.refreshSwitchModes(onlineDevices, force || !silent);
+      await this.refreshHomeAirerStatuses(onlineDevices);
       this.lastQuickRefreshAt = Date.now();
-      this.persistQuickPowerStates();
-      if (params.length > 0) {
+      if (!silent || quickStatesChanged) {
+        this.persistQuickPowerStates();
+      }
+      if (params.length > 0 && (!silent || quickStatesChanged)) {
         try {
           WidgetSyncService.refreshAllWidgets(this.getUIContext().getHostContext() as common.UIAbilityContext);
         } catch (_err) {
@@ -927,7 +1053,270 @@ struct HomePage {
     }
   }
 
-  private updateQuickState(cardKey: string, value: boolean | undefined, deviceId: string): void {
+  /** 读取开关当前的工作模式；无线模式只在用户操作时按需读取，避免每秒增加请求。 */
+  private async refreshSwitchModes(devices: XiaomiDevice[], force: boolean): Promise<void> {
+    const now = Date.now();
+    if (!force && this.lastSwitchModeRefreshAt > 0 && now - this.lastSwitchModeRefreshAt < 5000) {
+      return;
+    }
+    const params: DevicePropertyParam[] = [];
+    const keys = new Set<string>();
+    for (let i = 0; i < devices.length; i++) {
+      const device = devices[i];
+      const plans = this.switchPlans.get(device.did);
+      if (plans === undefined) continue;
+      for (let j = 0; j < plans.length; j++) {
+        const plan = plans[j];
+        const key = switchModeCacheKey(device.did, plan.modeSiid, plan.modePiid);
+        if (keys.has(key)) continue;
+        keys.add(key);
+        params.push({ did: device.did, siid: plan.modeSiid, piid: plan.modePiid });
+      }
+    }
+    if (params.length === 0) {
+      this.lastSwitchModeRefreshAt = Date.now();
+      return;
+    }
+    let changed = false;
+    try {
+      const controller = await xiaomiDataService.getDeviceController();
+      const chunkSize = 20;
+      for (let start = 0; start < params.length; start += chunkSize) {
+        const chunk = params.slice(start, start + chunkSize);
+        try {
+          const results = await controller.getProperties(chunk[0].did, chunk);
+          for (let i = 0; i < results.length; i++) {
+            const result = results[i];
+            const key = switchModeCacheKey(result.did, result.siid, result.piid);
+            if (!keys.has(key)) continue;
+            const previous = this.switchModeValues.get(key);
+            if (previous === undefined || String(previous) !== String(result.value)) {
+              changed = true;
+            }
+            if (result.value === undefined || result.value === null) {
+              this.switchModeValues.delete(key);
+            } else {
+              this.switchModeValues.set(key, result.value);
+            }
+          }
+        } catch (_err) {
+          // 模式读取失败时保留上次结果，下次刷新重试
+        }
+      }
+    } catch (_err) {
+    }
+    this.lastSwitchModeRefreshAt = Date.now();
+    if (changed) {
+      this.quickModeVersion++;
+    }
+  }
+
+  private buildHomeAirerPlan(spec: MIoTSpecInstance): HomeAirerPlan | null {
+    const names = resolveServiceDisplayNames(spec.services);
+    const all: PropertyControlDescriptor[] = [];
+    for (const service of spec.services) {
+      const controls = buildServiceControls(service, names);
+      for (const control of controls) all.push(control);
+    }
+    let motor: PropertyControlDescriptor | null = null;
+    let motorScore = -1;
+    for (const control of all) {
+      if (!control.writable || control.type !== CapabilityControlType.SELECT || control.options.length === 0) continue;
+      const label = control.label.toLowerCase();
+      if (label.includes('状态') || label.includes('status')) continue;
+      if (airerMotorValue(control, 'up') === undefined || airerMotorValue(control, 'down') === undefined) continue;
+      let score = 0;
+      if (label.includes('电机') || label.includes('motor')) score += 10;
+      if (!control.readable) score += 2;
+      if (score > motorScore) {
+        motorScore = score;
+        motor = control;
+      }
+    }
+    if (motor === null) return null;
+    let status: PropertyControlDescriptor | null = null;
+    let statusScore = -1;
+    for (const control of all) {
+      if (!control.readable || control.options.length === 0) continue;
+      let hasUp = false;
+      let hasDown = false;
+      for (const option of control.options) {
+        const kind = airerMotionKindFromLabel(option);
+        if (kind === 'up') hasUp = true;
+        if (kind === 'down') hasDown = true;
+      }
+      if (!hasUp || !hasDown) continue;
+      const label = control.label.toLowerCase();
+      let score = 0;
+      if (control.siid === motor.siid) score += 20;
+      if (label.includes('工作状态') || label.includes('状态') || label.includes('status')) score += 8;
+      if (score > statusScore) {
+        statusScore = score;
+        status = control;
+      }
+    }
+    return {
+      motorSiid: motor.siid,
+      motorPiid: motor.piid,
+      statusSiid: status === null ? -1 : status.siid,
+      statusPiid: status === null ? -1 : status.piid,
+      upValue: airerMotorValue(motor, 'up'),
+      downValue: airerMotorValue(motor, 'down'),
+      stopValue: airerMotorValue(motor, 'pause'),
+      statusOptions: status === null ? [] : status.options.slice(),
+      statusOptionValues: status === null ? [] : status.optionValues.slice()
+    };
+  }
+
+  private async ensureHomeAirerPlan(device: XiaomiDevice): Promise<HomeAirerPlan | null> {
+    const cached = this.airerPlans.get(device.did);
+    if (cached !== undefined) return cached;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const spec = await xiaomiDataService.getDeviceSpecForDeviceCached(device, context);
+      const plan = this.buildHomeAirerPlan(spec);
+      if (plan !== null) {
+        this.airerPlans.set(device.did, plan);
+      } else {
+        this.airerPlanFailed.add(device.did);
+      }
+      return plan;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  private airerStatusKindForValue(plan: HomeAirerPlan, value: Object | undefined): string {
+    if (value === undefined || value === null) return '';
+    for (let i = 0; i < plan.statusOptionValues.length; i++) {
+      if (String(plan.statusOptionValues[i]) === String(value)) {
+        return airerMotionKindFromLabel(plan.statusOptions[i]);
+      }
+    }
+    return '';
+  }
+
+  private setHomeAirerStatus(did: string, kind: string): void {
+    if (this.airerStatusMap[did] === kind) return;
+    const next: Record<string, string> = {};
+    const keys = Object.keys(this.airerStatusMap);
+    for (let i = 0; i < keys.length; i++) {
+      next[keys[i]] = this.airerStatusMap[keys[i]];
+    }
+    next[did] = kind;
+    this.airerStatusMap = next;
+  }
+
+  private async refreshHomeAirerStatuses(devices: XiaomiDevice[]): Promise<void> {
+    const targets: XiaomiDevice[] = [];
+    for (const device of devices) {
+      const plan = this.airerPlans.get(device.did);
+      if (plan === undefined || plan.statusSiid < 0) continue;
+      if (!this.airerBusyDids.includes(device.did)) targets.push(device);
+    }
+    if (targets.length === 0) return;
+    try {
+      const controller = await xiaomiDataService.getDeviceController();
+      for (const device of targets) {
+        const plan = this.airerPlans.get(device.did);
+        if (plan === undefined) continue;
+        try {
+          const params: DevicePropertyParam[] = [{
+            did: device.did,
+            siid: plan.statusSiid,
+            piid: plan.statusPiid
+          }];
+          const results = await controller.getProperties(device.did, params);
+          for (const result of results) {
+            if (result.siid === plan.statusSiid && result.piid === plan.statusPiid) {
+              const kind = this.airerStatusKindForValue(plan, result.value);
+              if (kind.length > 0) {
+                this.setHomeAirerStatus(device.did, kind);
+              }
+            }
+          }
+        } catch (_err) {
+        }
+      }
+    } catch (_err) {
+    }
+  }
+
+  private async controlHomeAirer(device: XiaomiDevice, kind: string): Promise<void> {
+    if (!device.online || this.airerBusyDids.includes(device.did)) return;
+    const plan = await this.ensureHomeAirerPlan(device);
+    if (plan === null) {
+      this.getUIContext().getPromptAction().showToast({ message: '晾衣架控制项尚未加载，请稍后重试' });
+      return;
+    }
+    const value = kind === 'up' ? plan.upValue : (kind === 'down' ? plan.downValue : plan.stopValue);
+    if (value === undefined) {
+      this.getUIContext().getPromptAction().showToast({ message: '晾衣架不支持该方向操作' });
+      return;
+    }
+    this.airerBusyDids = this.airerBusyDids.concat([device.did]);
+    this.setHomeAirerStatus(device.did, kind);
+    Haptic.soft();
+    try {
+      const controller = await xiaomiDataService.getDeviceController(device);
+      await controller.setProperty(device.did, plan.motorSiid, plan.motorPiid, value);
+      setTimeout((): void => {
+        this.refreshHomeAirerStatuses([device]).catch((): void => {
+        });
+      }, 700);
+      setTimeout((): void => {
+        this.refreshHomeAirerStatuses([device]).catch((): void => {
+        });
+      }, 2000);
+    } catch (err) {
+      this.getUIContext().getPromptAction().showToast({
+        message: userMessage(err as Error, '晾衣架操作失败，请稍后重试')
+      });
+      this.refreshHomeAirerStatuses([device]).catch((): void => {
+      });
+    } finally {
+      this.airerBusyDids = this.airerBusyDids.filter((did: string): boolean => did !== device.did);
+    }
+  }
+
+  private wirelessPlanForCard(card: HomeCard): WirelessSwitchPlan | null {
+    const power = switchTarget(card, this.quickPowerProps.get(card.device.did));
+    if (!power) return null;
+    const plans = this.switchPlans.get(card.device.did);
+    if (plans === undefined) return null;
+    return wirelessPlanForPower(plans, power.siid, power.piid);
+  }
+
+  private wirelessModeValue(did: string, plan: WirelessSwitchPlan): Object | undefined {
+    return this.switchModeValues.get(switchModeCacheKey(did, plan.modeSiid, plan.modePiid));
+  }
+
+  private isWirelessCard(card: HomeCard): boolean {
+    const plan = this.wirelessPlanForCard(card);
+    if (plan === null || plan.actionAiid < 0) return false;
+    return isWirelessModeValue(plan, this.wirelessModeValue(card.device.did, plan));
+  }
+
+  private async ensureSwitchModeValue(device: XiaomiDevice, plan: WirelessSwitchPlan): Promise<Object | undefined> {
+    const key = switchModeCacheKey(device.did, plan.modeSiid, plan.modePiid);
+    const cached = this.switchModeValues.get(key);
+    if (cached !== undefined) return cached;
+    try {
+      const controller = await xiaomiDataService.getDeviceController(device);
+      const value = await controller.getProperty(device.did, plan.modeSiid, plan.modePiid);
+      if (value !== undefined) {
+        this.switchModeValues.set(key, value);
+        this.quickModeVersion++;
+      }
+      return value;
+    } catch (_err) {
+      return undefined;
+    }
+  }
+
+  private updateQuickState(cardKey: string, value: boolean | undefined, deviceId: string,
+    force: boolean = false): void {
+    if (!force && this.homePendingWrites.has(cardKey)) return;
     this.confirmedPower.add(cardKey);
     this.quickReadVersion.set(cardKey, (this.quickReadVersion.get(cardKey) ?? 0) + 1);
     const next: Record<string, boolean> = {};
@@ -1023,6 +1412,17 @@ struct HomePage {
     this.quickPending = this.quickPending.concat([cardKey]);
     Haptic.soft();
     try {
+      const controller = await xiaomiDataService.getDeviceController(device);
+      if (DeviceRemovalStore.isRemoved(did) || this.reportKey(power) !== cardKey) return;
+      const plan = this.wirelessPlanForCard(card);
+      if (plan !== null && plan.actionAiid >= 0) {
+        const modeValue = await this.ensureSwitchModeValue(device, plan);
+        if (isWirelessModeValue(plan, modeValue)) {
+          await triggerWirelessClick(controller, did, plan);
+          this.getUIContext().getPromptAction().showToast({ message: '已发送无线开关单击操作' });
+          return;
+        }
+      }
       // 状态缺失时只刷新，避免误开设备。
       if (current === undefined || !this.confirmedPower.has(cardKey)) {
         await this.refreshQuickSwitchState(device, power, cardKey);
@@ -1031,11 +1431,43 @@ struct HomePage {
         });
         return;
       }
-      const controller = await xiaomiDataService.getDeviceController(device);
-      if (DeviceRemovalStore.isRemoved(did) || this.reportKey(power) !== cardKey) return;
-      const actual = await toggleHomeSwitch(controller, power, current);
-      if (actual !== !current) {
-        this.getUIContext().getPromptAction().showToast({ message: '开关状态未确认，请稍后刷新' });
+      const target = !current;
+      this.updateQuickState(cardKey, target, did, true);
+      let pending = this.homePendingWrites.get(cardKey);
+      if (pending === undefined) {
+        pending = {
+          cardKey: cardKey,
+          did: did,
+          power: power,
+          target: target,
+          previous: current,
+          attempts: 0,
+          generation: 1,
+          lastActual: undefined,
+          sendError: '',
+          timer: -1
+        };
+        this.homePendingWrites.set(cardKey, pending);
+      } else {
+        if (pending.timer >= 0) {
+          clearTimeout(pending.timer);
+          pending.timer = -1;
+        }
+        pending.power = power;
+        pending.target = target;
+        pending.attempts = 0;
+        pending.generation++;
+        pending.lastActual = undefined;
+        pending.sendError = '';
+      }
+      try {
+        await controller.setProperty(did, power.siid, power.piid, target);
+      } catch (err) {
+        pending.sendError = userMessage(err as Error, '发送失败');
+        Logger.warn('home optimistic write failed: %{public}s', String(err));
+      }
+      if (this.homePendingWrites.get(cardKey) === pending) {
+        this.scheduleHomePendingCheck(cardKey);
       }
     } catch (err) {
       this.getUIContext().getPromptAction().showToast({ message: userMessage(err as Error, '开关操作未确认，请核对设备状态') });
@@ -1043,6 +1475,81 @@ struct HomePage {
     } finally {
       this.quickPending = this.quickPending.filter((key: string): boolean => key !== cardKey);
     }
+  }
+
+  private scheduleHomePendingCheck(cardKey: string): void {
+    const pending = this.homePendingWrites.get(cardKey);
+    if (pending === undefined) return;
+    if (pending.timer >= 0) {
+      clearTimeout(pending.timer);
+    }
+    pending.timer = setTimeout(() => {
+      pending.timer = -1;
+      this.verifyHomePendingWrite(cardKey);
+    }, 500);
+  }
+
+  private async verifyHomePendingWrite(cardKey: string): Promise<void> {
+    const pending = this.homePendingWrites.get(cardKey);
+    if (pending === undefined) return;
+    const generation = pending.generation;
+    pending.attempts++;
+    let actual: boolean | undefined = undefined;
+    try {
+      const controller = await xiaomiDataService.getDeviceController();
+      actual = switchState(await controller.getProperty(pending.did, pending.power.siid, pending.power.piid));
+    } catch (err) {
+      Logger.warn('home pending switch verify failed: %{public}s', String(err));
+    }
+    if (this.homePendingWrites.get(cardKey) !== pending || pending.generation !== generation) return;
+    if (actual !== undefined) {
+      pending.lastActual = actual;
+    }
+    if (actual === pending.target) {
+      this.confirmHomePendingWrite(cardKey, pending, actual);
+      return;
+    }
+    if (pending.attempts >= 5) {
+      this.failHomePendingWrite(cardKey, pending);
+      return;
+    }
+    pending.timer = setTimeout(() => {
+      pending.timer = -1;
+      this.verifyHomePendingWrite(cardKey);
+    }, 500);
+  }
+
+  private confirmHomePendingWrite(cardKey: string, pending: HomeSwitchPendingState, actual: boolean): void {
+    if (pending.timer >= 0) clearTimeout(pending.timer);
+    if (this.homePendingWrites.get(cardKey) === pending) {
+      this.homePendingWrites.delete(cardKey);
+    }
+    this.updateQuickState(cardKey, actual, pending.did);
+    this.persistQuickPowerStates();
+    try {
+      WidgetSyncService.refreshAllWidgets(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    } catch (_err) {
+    }
+  }
+
+  private failHomePendingWrite(cardKey: string, pending: HomeSwitchPendingState): void {
+    if (pending.timer >= 0) clearTimeout(pending.timer);
+    if (this.homePendingWrites.get(cardKey) === pending) {
+      this.homePendingWrites.delete(cardKey);
+    }
+    const rollback = pending.lastActual !== undefined ? pending.lastActual : pending.previous;
+    this.updateQuickState(cardKey, rollback, pending.did);
+    this.persistQuickPowerStates();
+    const message = pending.sendError.length > 0 ? `开关控制失败：${pending.sendError}` : '开关控制失败，已恢复原状态';
+    Logger.warn('home pending switch write failed: %{public}s', message);
+    this.getUIContext().getPromptAction().showToast({ message: message });
+  }
+
+  private clearHomePendingWrites(): void {
+    this.homePendingWrites.forEach((pending: HomeSwitchPendingState): void => {
+      if (pending.timer >= 0) clearTimeout(pending.timer);
+    });
+    this.homePendingWrites.clear();
   }
 
   private findPowerProperty(spec: MIoTSpecInstance): AlertPropertyInfo | null {
@@ -2109,6 +2616,23 @@ struct HomePage {
     }
   }
 
+  /** 前台首页 1 秒静默刷新设备状态；只读状态，不弹提示、不重复写偏好和刷桌面卡片。 */
+  private startHomeSilentRefreshTimer(): void {
+    if (this.isWearable) return;
+    this.stopHomeSilentRefreshTimer();
+    this.homeStateTimer = setInterval(() => {
+      if (!this.homePageVisible || this.activeTab !== 0 || this.homeRefreshing) return;
+      this.loadQuickSwitchStates(false, 100, true);
+    }, 1000);
+  }
+
+  private stopHomeSilentRefreshTimer(): void {
+    if (this.homeStateTimer >= 0) {
+      clearInterval(this.homeStateTimer);
+      this.homeStateTimer = -1;
+    }
+  }
+
   private infoRefreshIntervalSeconds(): number {
     const value = Number(this.infoRefreshInterval);
     // 实时状态与推送频率不低于 30 秒，防止高频请求压垮设备/云端
@@ -2324,31 +2848,69 @@ struct HomePage {
 
   private onDeviceNamesChanged(): void {
     this.nameOverrides = DeviceOverrideStore.loadNameOverrides();
+    this.roomOverrides = DeviceOverrideStore.loadRoomOverrides();
+    this.rebuildRoomChips();
+    if (this.selectedRoomKey !== ROOM_ALL_KEY && this.selectedRoomKey !== ROOM_ACTIVE_KEY &&
+      this.findChip(this.selectedRoomKey) === null) {
+      this.selectedRoomKey = ROOM_ALL_KEY;
+    }
     this.applyDeviceVisibility();
+  }
+
+  private sheetScrollHeight(maxHeight: number): number {
+    return Math.min(Math.max(this.sheetScrollBodyHeight, 80), maxHeight);
+  }
+
+  private trackSheetBodyHeight(area: Area): void {
+    const height = area.height;
+    if (typeof height === 'number' && height > 0 &&
+      Math.abs(height - this.sheetScrollBodyHeight) >= 0.5) {
+      this.sheetScrollBodyHeight = height;
+    }
   }
 
   private openRenameSheet(card: HomeCard): void {
     this.renameChannel = card.channel !== undefined;
     this.renameKey = card.channel ? card.key : card.device.did;
     this.renameValue = card.channel ? (this.nameOverrides[card.key] ?? '') : this.homeDisplayName(card.device);
+    this.renameRoomValue = card.channel ? (this.roomOverrides[card.key] ?? '') : '';
+    this.renameRoomOptions = card.channel ? this.cloudRoomNamesForDevice(card.device) : [];
     this.showRenameSheet = true;
   }
 
   private saveDeviceRename(): void {
     const name = this.renameValue.trim();
+    const room = this.renameRoomValue.trim();
     if (!name && !this.renameChannel) {
       this.getUIContext().getPromptAction().showToast({ message: '设备名称不能为空' });
       return;
     }
-    if (this.renameChannel && name === (this.nameOverrides[this.renameKey] ?? '')) {
+    const nameChanged = this.renameChannel
+      ? name !== (this.nameOverrides[this.renameKey] ?? '')
+      : true;
+    const roomChanged = this.renameChannel && room !== (this.roomOverrides[this.renameKey] ?? '');
+    if (!nameChanged && !roomChanged) {
       this.showRenameSheet = false;
       return;
     }
-    const changes: Record<string, string> = {};
-    changes[this.renameKey] = name;
-    DeviceOverrideStore.setNameOverrides(changes);
+    if (nameChanged) {
+      const changes: Record<string, string> = {};
+      changes[this.renameKey] = name;
+      DeviceOverrideStore.setNameOverrides(changes);
+      this.nameOverrides = DeviceOverrideStore.loadNameOverrides();
+    }
+    if (this.renameChannel && roomChanged) {
+      const roomChanges: Record<string, string> = {};
+      roomChanges[this.renameKey] = room;
+      DeviceOverrideStore.setRoomOverrides(roomChanges);
+      this.roomOverrides = DeviceOverrideStore.loadRoomOverrides();
+      this.rebuildRoomChips();
+      this.updateFilteredDevices();
+    }
     this.showRenameSheet = false;
-    this.getUIContext().getPromptAction().showToast({ message: name ? '已重命名' : '已恢复默认名称' });
+    this.getUIContext().getPromptAction().showToast({
+      message: this.renameChannel ? '按键名称和房间已保存到本地' : (name ? '已重命名' : '已恢复默认名称')
+    });
   }
 
   @Builder
@@ -2362,7 +2924,7 @@ struct HomePage {
           this.toggleDeviceFavorite(device.did);
         })
       MenuItem({
-        content: card.channel ? '重命名按键' : '重命名',
+        content: card.channel ? '编辑按键' : '重命名',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.square_and_pencil'))
       })
         .onClick(() => {
@@ -2379,29 +2941,32 @@ struct HomePage {
   }
 
   @Builder
+  renameRoomChip(room: string, label: string) {
+    Text(label)
+      .fontFamily(this.appFontFamily(label))
+      .fontWeight(this.appFontWeight())
+      .fontSize(14)
+      .fontColor(this.renameRoomValue === room ? Color.White : HwColor.textPrimary)
+      .height(32)
+      .padding({ left: 14, right: 14 })
+      .borderRadius(16)
+      .backgroundColor(this.renameRoomValue === room ? HwColor.primary :
+        (this.isDarkMode ? HwSurfaceDark : Color.White))
+      .margin({ right: 8, bottom: 8 })
+      .onClick(() => {
+        this.renameRoomValue = room;
+      })
+  }
+
+  @Builder
   renameDeviceSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text(this.renameChannel ? '重命名按键' : '重命名设备')
-          .fontFamily(this.appFontFamily('重命名设备'))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showRenameSheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: this.renameChannel ? '编辑按键' : '重命名设备',
+        onClose: () => {
+          this.showRenameSheet = false;
+        }
+      })
 
       Scroll() {
         Column({ space: 14 }) {
@@ -2429,6 +2994,33 @@ struct HomePage {
           .borderRadius(HwRadius.card)
           .backgroundColor(MijiaOverviewCard)
 
+          if (this.renameChannel) {
+            Column({ space: 8 }) {
+              Text('按键房间（仅保存在本地）')
+                .fontFamily(this.appFontFamily('按键房间（仅保存在本地）'))
+                .fontWeight(this.appFontWeight())
+                .fontSize(14)
+                .fontColor(MijiaOverviewCardText)
+              if (this.renameRoomOptions.length === 0) {
+                Text('暂未获取到云端房间，可先使用“跟随设备房间”')
+                  .fontSize(12)
+                  .fontColor(HwColor.textSecondary)
+              }
+              Flex({ wrap: FlexWrap.Wrap }) {
+                this.renameRoomChip('', '跟随设备房间')
+                ForEach(this.renameRoomOptions, (room: string) => {
+                  this.renameRoomChip(room, room)
+                }, (room: string) => room)
+              }
+              .width('100%')
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('100%')
+            .padding(14)
+            .borderRadius(HwRadius.card)
+            .backgroundColor(MijiaOverviewCard)
+          }
+
           Button('保存')
             .width('100%')
             .height(46)
@@ -2445,14 +3037,17 @@ struct HomePage {
         .width('100%')
         .padding({ left: HwSpace.lg, right: HwSpace.lg, bottom: 24 })
         .margin({ top: 12 })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          this.trackSheetBodyHeight(newArea);
+        })
       }
       .width('100%')
-      .layoutWeight(1)
+      .height(this.sheetScrollHeight(520))
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   private currentHome(): XiaomiHome | null {
@@ -2488,18 +3083,27 @@ struct HomePage {
 
   private rebuildRoomChips(): void {
     const chips: RoomChip[] = [];
+    const cards: HomeCard[] = [];
+    for (let i = 0; i < this.allVisibleDevices.length; i++) {
+      const deviceCards = this.cardsFor(this.allVisibleDevices[i]);
+      for (let j = 0; j < deviceCards.length; j++) {
+        cards.push(deviceCards[j]);
+      }
+    }
     chips.push({
       key: ROOM_ALL_KEY,
       name: '全屋',
       roomId: '',
       dids: [],
-      count: this.allVisibleDevices.length
+      cardKeys: [],
+      count: cards.length
     });
     chips.push({
       key: ROOM_ACTIVE_KEY,
       name: '开启中',
       roomId: '',
       dids: [],
+      cardKeys: [],
       count: 0
     });
     const source = this.allVisibleDevices;
@@ -2534,54 +3138,120 @@ struct HomePage {
         dids: []
       });
     }
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (card.channel === undefined) continue;
+      const override = (this.roomOverrides[card.key] ?? '').trim();
+      if (override.length === 0 || knownNames.has(override)) continue;
+      knownNames.add(override);
+      candidates.push({
+        key: `override_${override}`,
+        name: override,
+        roomId: '',
+        dids: []
+      });
+    }
     const consumed = new Set<string>();
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i];
+      const cardKeys: string[] = [];
       const dids: string[] = [];
-      for (let j = 0; j < source.length; j++) {
-        const device = source[j];
-        if (consumed.has(device.did)) {
-          continue;
-        }
-        if (!this.deviceMatchesCandidate(device, candidate)) {
-          continue;
-        }
-        dids.push(device.did);
-        consumed.add(device.did);
+      for (let j = 0; j < cards.length; j++) {
+        const card = cards[j];
+        if (consumed.has(card.key)) continue;
+        const override = card.channel === undefined ? '' : (this.roomOverrides[card.key] ?? '').trim();
+        const matches = override.length > 0
+          ? candidate.name === override
+          : this.deviceMatchesCandidate(card.device, candidate);
+        if (!matches) continue;
+        cardKeys.push(card.key);
+        if (dids.indexOf(card.device.did) < 0) dids.push(card.device.did);
+        consumed.add(card.key);
       }
-      if (dids.length > 0) {
+      if (cardKeys.length > 0) {
         chips.push({
           key: candidate.key,
           name: candidate.name,
           roomId: candidate.roomId,
           dids: dids,
-          count: dids.length
+          cardKeys: cardKeys,
+          count: cardKeys.length
         });
       }
     }
+    const unroomedCards: string[] = [];
     const unroomed: string[] = [];
-    for (let i = 0; i < source.length; i++) {
-      if (!consumed.has(source[i].did)) {
-        unroomed.push(source[i].did);
+    for (let i = 0; i < cards.length; i++) {
+      if (!consumed.has(cards[i].key)) {
+        unroomedCards.push(cards[i].key);
+        if (unroomed.indexOf(cards[i].device.did) < 0) {
+          unroomed.push(cards[i].device.did);
+        }
       }
     }
-    if (unroomed.length > 0) {
+    if (unroomedCards.length > 0) {
       chips.push({
         key: ROOM_UNROOMED_KEY,
         name: '未分类',
         roomId: '',
         dids: unroomed,
-        count: unroomed.length
+        cardKeys: unroomedCards,
+        count: unroomedCards.length
       });
     }
     this.roomChips = this.sortRoomChipsByPreference(chips);
   }
 
-  private cardLocation(device: XiaomiDevice): string {
+  private cardLocation(card: HomeCard): string {
+    const device = card.device;
+    if (card.channel !== undefined) {
+      const custom = this.roomOverrides[card.key];
+      if (custom !== undefined && custom.length > 0) {
+        return custom;
+      }
+    }
     const label = this.deviceLocation(device);
     if (label || this.homeLayout === 'classic') return label || '未分配房间';
-    const room = this.roomChips.find(chip => chip.key !== ROOM_UNROOMED_KEY && chip.dids.includes(device.did));
+    const room = this.roomChips.find(chip => chip.key !== ROOM_UNROOMED_KEY &&
+      chip.cardKeys.includes(card.key));
     return room?.name || '未分配房间';
+  }
+
+  /** 云端房间候选项：取设备所在家庭房间，不包含本地自建房间名。 */
+  private cloudRoomNamesForDevice(device: XiaomiDevice): string[] {
+    let target: XiaomiHome | null = null;
+    for (let i = 0; i < this.homes.length; i++) {
+      const home = this.homes[i];
+      if ((device.homeId.length > 0 && home.homeId === device.homeId) ||
+        home.roomList.some((room: XiaomiRoom): boolean => room.dids.indexOf(device.did) >= 0)) {
+        target = home;
+        break;
+      }
+    }
+    if (target === null && this.selectedHomeId !== ALL_HOMES_ID) {
+      for (let i = 0; i < this.homes.length; i++) {
+        if (this.homes[i].homeId === this.selectedHomeId) {
+          target = this.homes[i];
+          break;
+        }
+      }
+    }
+    if (target === null && this.homes.length > 0) {
+      target = this.homes[0];
+    }
+    const names: string[] = [];
+    if (target !== null) {
+      for (let i = 0; i < target.roomList.length; i++) {
+        const name = target.roomList[i].name.trim();
+        if (name.length > 0 && names.indexOf(name) < 0) {
+          names.push(name);
+        }
+      }
+    }
+    if (names.length === 0 && device.roomName.trim().length > 0) {
+      names.push(device.roomName.trim());
+    }
+    return names;
   }
 
   private onLayoutChanged(): void {
@@ -2591,31 +3261,26 @@ struct HomePage {
   }
 
   private updateFilteredDevices(): void {
+    if (this.selectedRoomKey === ROOM_ACTIVE_KEY && !this.hasAnyLightOn()) {
+      this.selectedRoomKey = ROOM_ALL_KEY;
+    }
     if (this.homeLayout !== 'scenes' || this.hideOfflineDevices) this.offlineOnly = false;
     const keyword = this.searchKeyword.trim().toLowerCase();
-    let base: XiaomiDevice[] = this.devices;
+    let selectedChip: RoomChip | null = null;
     if (this.selectedRoomKey !== ROOM_ACTIVE_KEY && this.selectedRoomKey !== ROOM_ALL_KEY) {
-      const chip = this.findChip(this.selectedRoomKey);
-      if (chip !== null) {
-        const roomFiltered: XiaomiDevice[] = [];
-        for (let i = 0; i < this.devices.length; i++) {
-          if (chip.dids.indexOf(this.devices[i].did) >= 0) {
-            roomFiltered.push(this.devices[i]);
-          }
-        }
-        base = roomFiltered;
-      }
+      selectedChip = this.findChip(this.selectedRoomKey);
     }
     const next: HomeCard[] = [];
-    for (const device of base) {
+    for (const device of this.devices) {
       if (this.offlineOnly && device.online) continue;
       for (const card of this.cardsFor(device)) {
+        if (selectedChip !== null && selectedChip.cardKeys.indexOf(card.key) < 0) continue;
         if (this.selectedRoomKey === ROOM_ACTIVE_KEY && (!device.online || !this.quickPowerStates[card.key])) continue;
         if (!keyword || this.cardName(card).toLowerCase().includes(keyword) ||
           this.homeDisplayName(device).toLowerCase().includes(keyword) ||
           device.name.toLowerCase().includes(keyword) || device.model.toLowerCase().includes(keyword) ||
-          (this.homeLayout !== 'classic' && (this.cardLocation(device).toLowerCase().includes(keyword) ||
-            (isRouterDevice(device) && '路由器'.includes(keyword)))) ||
+          this.cardLocation(card).toLowerCase().includes(keyword) ||
+          (isRouterDevice(device) && '路由器'.includes(keyword)) ||
           this.localRoomTitleForDevice(device).toLowerCase().includes(keyword)) next.push(card);
       }
     }
@@ -2986,9 +3651,7 @@ struct HomePage {
   roomChipBar() {
     Scroll() {
       Row({ space: 18 }) {
-        ForEach(this.homeLayout === 'rooms' ?
-          this.roomChips.filter(chip => chip.key !== ROOM_ACTIVE_KEY).concat(this.roomChips.filter(chip => chip.key === ROOM_ACTIVE_KEY)) :
-          this.roomChips, (chip: RoomChip) => {
+        ForEach(this.roomChipsForBar(), (chip: RoomChip) => {
           this.roomChip(chip)
         }, (chip: RoomChip) => chip.key)
       }
@@ -3001,6 +3664,25 @@ struct HomePage {
     .edgeEffect(EdgeEffect.None)
     .width('100%')
     .height(38)
+  }
+
+  private hasAnyLightOn(): boolean {
+    for (let i = 0; i < this.allVisibleDevices.length; i++) {
+      const device = this.allVisibleDevices[i];
+      if (!device.online || !isLightDevice(device)) continue;
+      const deviceCards = this.cardsFor(device);
+      for (let j = 0; j < deviceCards.length; j++) {
+        if (this.quickPowerStates[deviceCards[j].key] === true) return true;
+      }
+    }
+    return false;
+  }
+
+  private roomChipsForBar(): RoomChip[] {
+    const active = this.roomChips.filter((chip: RoomChip): boolean => chip.key === ROOM_ACTIVE_KEY);
+    const rest = this.roomChips.filter((chip: RoomChip): boolean => chip.key !== ROOM_ACTIVE_KEY);
+    if (!this.hasAnyLightOn()) return rest;
+    return active.concat(rest);
   }
 
   @Builder
@@ -3681,7 +4363,10 @@ struct HomePage {
     if (!card.device.online) {
       return '离线';
     }
-    if (this.quickPending.includes(card.key)) {
+    if (this.quickModeVersion >= 0 && this.isWirelessCard(card)) {
+      return this.quickPending.includes(card.key) ? '发送中' : '单击操作';
+    }
+    if (this.quickPending.includes(card.key) && !this.confirmedPower.has(card.key)) {
       return '同步中';
     }
     const state = this.quickPowerStates[card.key];
@@ -3698,7 +4383,7 @@ struct HomePage {
         appearance: appearance,
         router: isRouterDevice(device),
         displayName: this.cardName(card),
-        locationText: this.cardLocation(device),
+        locationText: this.cardLocation(card),
         statusText: this.quickStatus(card),
         showStatus: !device.online || (this.quickPowerVersion >= 0 && this.hasQuickSwitch(card)),
         iconUrl: this.deviceIconVersion >= 0 ? this.resolvedDeviceIcon(device) : '',
@@ -3710,6 +4395,9 @@ struct HomePage {
         isPowerKnown: this.quickPowerVersion >= 0 && this.quickPowerStates[card.key] !== undefined && this.confirmedPower.has(card.key),
         isPowerOn: this.quickPowerStates[card.key] === true,
         isPending: this.quickPending.includes(card.key),
+        isWirelessSwitch: this.quickModeVersion >= 0 && this.isWirelessCard(card),
+        airerMotionKind: this.airerStatusMap[device.did] ?? '',
+        airerBusy: this.airerBusyDids.includes(device.did),
         isDarkMode: this.isDarkMode,
         glassCardEnabled: this.glassCardEnabled,
         immersiveLightEnabled: this.immersiveLightEnabled,
@@ -3724,6 +4412,9 @@ struct HomePage {
         },
         onToggle: () => {
           this.toggleQuickSwitch(card);
+        },
+        onAirerCommand: (kind: string) => {
+          this.controlHomeAirer(device, kind);
         }
       })
     }
@@ -3860,12 +4551,8 @@ struct HomePage {
             .onClick(() => {
               this.showTemperatureSheet = true;
             })
-            .bindSheet($$this.showTemperatureSheet, this.temperatureDeviceSheet(), {
-              height: SheetSize.MEDIUM,
-              dragBar: true,
-              backgroundColor: MijiaSheetBackground,
-              showClose: false,
-            })
+            .bindSheet(this.showTemperatureSheet, this.temperatureDeviceSheet(),
+              immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showTemperatureSheet = false; }))
           }
 
           if (this.hasOverviewMetric(this.humidityRangeText)) {
@@ -3883,12 +4570,8 @@ struct HomePage {
             .onClick(() => {
               this.showHumiditySheet = true;
             })
-            .bindSheet($$this.showHumiditySheet, this.humidityDeviceSheet(), {
-              height: SheetSize.MEDIUM,
-              dragBar: true,
-              backgroundColor: MijiaSheetBackground,
-              showClose: false,
-            })
+            .bindSheet(this.showHumiditySheet, this.humidityDeviceSheet(),
+              immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showHumiditySheet = false; }))
           }
 
           if (this.hasOverviewMetric(this.pm25RangeText)) {
@@ -3906,12 +4589,8 @@ struct HomePage {
             .onClick(() => {
               this.showPm25Sheet = true;
             })
-            .bindSheet($$this.showPm25Sheet, this.pm25DeviceSheet(), {
-              height: SheetSize.MEDIUM,
-              dragBar: true,
-              backgroundColor: MijiaSheetBackground,
-              showClose: false,
-            })
+            .bindSheet(this.showPm25Sheet, this.pm25DeviceSheet(),
+              immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showPm25Sheet = false; }))
           }
 
           if (this.homeLayout !== 'scenes' && this.onDeviceCount > 0) {
@@ -3929,12 +4608,8 @@ struct HomePage {
             .onClick(() => {
               this.showOnSheet = true;
             })
-            .bindSheet($$this.showOnSheet, this.onDeviceSheet(), {
-              height: SheetSize.MEDIUM,
-              dragBar: true,
-              backgroundColor: MijiaSheetBackground,
-              showClose: false,
-            })
+            .bindSheet(this.showOnSheet, this.onDeviceSheet(),
+              immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showOnSheet = false; }))
           }
         }
         .width('100%')
@@ -3949,12 +4624,8 @@ struct HomePage {
     })
     .padding({ left: this.homeLayout === 'classic' ? this.contentPadding() : 14,
       right: this.homeLayout === 'classic' ? this.contentPadding() : 14 })
-    .bindSheet($$this.showRenameSheet, this.renameDeviceSheet(), {
-      height: SheetSize.MEDIUM,
-      dragBar: true,
-      backgroundColor: MijiaSheetBackground,
-      showClose: false
-    })
+    .bindSheet(this.showRenameSheet, this.renameDeviceSheet(),
+      immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showRenameSheet = false; }))
   }
 
   private cardIdentity(card: HomeCard): string {
@@ -4013,15 +4684,66 @@ struct HomePage {
       justifyContent: FlexAlign.SpaceBetween,
       alignItems: ItemAlign.Start
     }) {
-      ForEach(this.sections.regular, (card: HomeCard) => {
-        Column() {
-          this.deviceGridCard(card.device, card, 'classic')
+      ForEach(this.classicGridCards(), (card: HomeCard) => {
+        if (isAirer(card.device)) {
+          Column() {
+            this.deviceGridCard(card.device, card, 'airer')
+          }
+          .width('100%')
+          .margin({ bottom: 12 })
+        } else {
+          Column() {
+            this.deviceGridCard(card.device, card, 'classic')
+          }
+          .width('48.5%')
+          .margin({ bottom: 12 })
         }
-        .width('48.5%')
-        .margin({ bottom: 12 })
       }, (card: HomeCard) => this.cardIdentity(card))
     }
     .width('100%')
+  }
+
+  /** 晾衣架大卡保持原顺序；若它前面一行只占了一格，用其后的下一张普通卡片补满该行。 */
+  private classicGridCards(): HomeCard[] {
+    const source = this.sections.regular.slice();
+    if (this.deviceSortMode === 'room') {
+      const roomRank = new Map<string, number>();
+      for (let i = 0; i < this.roomChips.length; i++) {
+        roomRank.set(this.roomChips[i].name, i);
+      }
+      source.sort((a: HomeCard, b: HomeCard): number => {
+        const aName = this.cardLocation(a);
+        const bName = this.cardLocation(b);
+        const aRank = roomRank.has(aName) ? roomRank.get(aName) as number : 9999;
+        const bRank = roomRank.has(bName) ? roomRank.get(bName) as number : 9999;
+        if (aRank !== bRank) return aRank - bRank;
+        return aName.localeCompare(bName, 'zh-CN');
+      });
+    }
+    const result: HomeCard[] = [];
+    let columns = 0;
+    for (let i = 0; i < source.length; i++) {
+      const card = source[i];
+      if (isAirer(card.device)) {
+        if (columns === 1) {
+          let fillerIndex = i + 1;
+          while (fillerIndex < source.length && isAirer(source[fillerIndex].device)) {
+            fillerIndex++;
+          }
+          if (fillerIndex < source.length) {
+            result.push(source[fillerIndex]);
+            source.splice(fillerIndex, 1);
+            columns = 0;
+          }
+        }
+        result.push(card);
+        columns = 0;
+      } else {
+        result.push(card);
+        columns = (columns + 1) % 2;
+      }
+    }
+    return result;
   }
 
   @Builder
@@ -4305,29 +5027,12 @@ struct HomePage {
   @Builder
   temperatureDeviceSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text(`提供温度的设备（${this.temperatureDevices.length}）`)
-          .fontFamily(this.appFontFamily(`提供温度的设备（${this.temperatureDevices.length}）`))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showTemperatureSheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: `提供温度的设备（${this.temperatureDevices.length}）`,
+        onClose: () => {
+          this.showTemperatureSheet = false;
+        }
+      })
 
       Column({ space: 10 }) {
         if (this.temperatureDevices.length === 0) {
@@ -4347,35 +5052,18 @@ struct HomePage {
       .margin({ top: 12 })
     }
     .width('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
   humidityDeviceSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text(`提供湿度的设备（${this.humidityDevices.length}）`)
-          .fontFamily(this.appFontFamily(`提供湿度的设备（${this.humidityDevices.length}）`))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showHumiditySheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: `提供湿度的设备（${this.humidityDevices.length}）`,
+        onClose: () => {
+          this.showHumiditySheet = false;
+        }
+      })
 
       Column({ space: 10 }) {
         if (this.humidityDevices.length === 0) {
@@ -4395,35 +5083,18 @@ struct HomePage {
       .margin({ top: 12 })
     }
     .width('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
   pm25DeviceSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text(`提供PM2.5的设备（${this.pm25Devices.length}）`)
-          .fontFamily(this.appFontFamily(`提供PM2.5的设备（${this.pm25Devices.length}）`))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showPm25Sheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: `提供PM2.5的设备（${this.pm25Devices.length}）`,
+        onClose: () => {
+          this.showPm25Sheet = false;
+        }
+      })
 
       Column({ space: 10 }) {
         if (this.pm25Devices.length === 0) {
@@ -4443,35 +5114,18 @@ struct HomePage {
       .margin({ top: 12 })
     }
     .width('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
   onDeviceSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text(`开启中的设备（${this.onDevices.length}）`)
-          .fontFamily(this.appFontFamily(`开启中的设备（${this.onDevices.length}）`))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showOnSheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: `开启中的设备（${this.onDevices.length}）`,
+        onClose: () => {
+          this.showOnSheet = false;
+        }
+      })
 
       Column({ space: 10 }) {
         if (this.onDevices.length === 0) {
@@ -4491,7 +5145,7 @@ struct HomePage {
       .margin({ top: 12 })
     }
     .width('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
@@ -4534,29 +5188,12 @@ struct HomePage {
   @Builder
   excludeDeviceSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text('信息页排除设备')
-          .fontFamily(this.appFontFamily('信息页排除设备'))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showExcludeSheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: '信息页排除设备',
+        onClose: () => {
+          this.showExcludeSheet = false;
+        }
+      })
 
       Text('勾选后该设备的数据不再计入信息页')
         .fontFamily(this.appFontFamily('勾选后该设备的数据不再计入信息页'))
@@ -4591,7 +5228,7 @@ struct HomePage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
@@ -4646,29 +5283,12 @@ struct HomePage {
   @Builder
   familySelectSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text('选择家庭')
-          .fontFamily(this.appFontFamily('选择家庭'))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showHomeSheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: '选择家庭',
+        onClose: () => {
+          this.showHomeSheet = false;
+        }
+      })
 
       if (this.homes.length === 0) {
         Text('暂无家庭，请先下拉刷新')
@@ -4724,43 +5344,29 @@ struct HomePage {
           .width('100%')
           .padding({ left: HwSpace.lg, right: HwSpace.lg, bottom: 24 })
           .margin({ top: 12 })
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            this.trackSheetBodyHeight(newArea);
+          })
         }
         .width('100%')
-        .layoutWeight(1)
+        .height(this.sheetScrollHeight(520))
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
       }
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
   deviceSortSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text('设备排序')
-          .fontFamily(this.appFontFamily('设备排序'))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.textPrimaryColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showHomeSheet = false;
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: '设备排序',
+        onClose: () => {
+          this.showHomeSheet = false;
+        }
+      })
 
       Column({ space: 10 }) {
         this.deviceSortRow('smart', '在线优先', '在线设备优先展示');
@@ -4771,8 +5377,7 @@ struct HomePage {
       .padding({ left: HwSpace.lg, right: HwSpace.lg, bottom: 24 })
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
@@ -4856,12 +5461,8 @@ struct HomePage {
       .onClick(() => {
         this.showTemperatureSheet = true;
       })
-      .bindSheet($$this.showTemperatureSheet, this.temperatureDeviceSheet(), {
-        height: SheetSize.MEDIUM,
-        dragBar: true,
-            backgroundColor: MijiaSheetBackground,
-        showClose: false,
-      })
+      .bindSheet(this.showTemperatureSheet, this.temperatureDeviceSheet(),
+        immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showTemperatureSheet = false; }))
 
       Column() {
         this.infoMetricCard({
@@ -4875,12 +5476,8 @@ struct HomePage {
       .onClick(() => {
         this.showHumiditySheet = true;
       })
-      .bindSheet($$this.showHumiditySheet, this.humidityDeviceSheet(), {
-        height: SheetSize.MEDIUM,
-        dragBar: true,
-            backgroundColor: MijiaSheetBackground,
-        showClose: false,
-      })
+      .bindSheet(this.showHumiditySheet, this.humidityDeviceSheet(),
+        immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showHumiditySheet = false; }))
 
       Column() {
         this.infoMetricCard({
@@ -4894,12 +5491,8 @@ struct HomePage {
       .onClick(() => {
         this.showPm25Sheet = true;
       })
-      .bindSheet($$this.showPm25Sheet, this.pm25DeviceSheet(), {
-        height: SheetSize.MEDIUM,
-        dragBar: true,
-            backgroundColor: MijiaSheetBackground,
-        showClose: false,
-      })
+      .bindSheet(this.showPm25Sheet, this.pm25DeviceSheet(),
+        immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showPm25Sheet = false; }))
 
       Column() {
         this.infoMetricCard({
@@ -4913,12 +5506,8 @@ struct HomePage {
       .onClick(() => {
         this.showOnSheet = true;
       })
-      .bindSheet($$this.showOnSheet, this.onDeviceSheet(), {
-        height: SheetSize.MEDIUM,
-        dragBar: true,
-            backgroundColor: MijiaSheetBackground,
-        showClose: false,
-      })
+      .bindSheet(this.showOnSheet, this.onDeviceSheet(),
+        immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showOnSheet = false; }))
 
       Blank()
         .height(this.isWideScreen ? 24 : BOTTOM_BAR_HEIGHT + BOTTOM_BAR_MARGIN + this.navigationBarHeight + 24)
@@ -5677,8 +6266,10 @@ struct HomePage {
     if (index === 0) {
       this.refreshInfoOnEnter();
       this.startInfoRefreshTimer();
+      this.startHomeSilentRefreshTimer();
     } else {
       this.stopInfoRefreshTimer();
+      this.stopHomeSilentRefreshTimer();
     }
     if (index === 1) {
       this.loadScenes(false);
@@ -5781,7 +6372,7 @@ struct HomePage {
         this.onTabSelected(index);
       })
       .barFloatingStyle({
-        barBottomMargin: 28,
+        barBottomMargin: 32,
         barSideMargin: 16,
         gradientMask: {
           maskColor: '#00000000',
@@ -5896,11 +6487,7 @@ struct HomePage {
         this.getUIContext().getFocusController().requestFocus('homeSearch');
       }, 50);
     })
-  .bindSheet($$this.showHomeSheet, this.homeSheetContent(), {
-      height: SheetSize.MEDIUM,
-      dragBar: true,
-      backgroundColor: MijiaSheetBackground,
-      showClose: false
-    })
+  .bindSheet(this.showHomeSheet, this.homeSheetContent(),
+    immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showHomeSheet = false; }))
   }
 }

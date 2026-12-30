@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.rgh.homohome",
     "vendor": "rgh",
-    "versionCode": 1001400,
-    "versionName": "1.4.0",
+    "versionCode": 1001401,
+    "versionName": "1.5.0",
     "icon": "$media:mijia_icon",
     "label": "$string:app_name"
   }

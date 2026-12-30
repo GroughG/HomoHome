@@ -32,9 +32,13 @@ import {
   cardGlassBorderColor,
   cardGlassBorderWidth,
   cardMaterialModifier,
+  sheetBlurStyle,
+  sheetSurfaceGradient,
+  sheetSystemMaterial,
   surfaceCardBackground
 } from '../utils/SystemMaterial';
 import { IconCircleButton } from '../components/IconCircleButton';
+import { SheetTitleBar } from '../components/SheetTitleBar';
 import { AppBackground } from '../components/AppBackground';
 import { AppSettingsStore } from '../storage/AppSettingsStore';
 import { FeedbackLogService } from '../services/FeedbackLogService';
@@ -229,22 +233,20 @@ struct FontManagePage {
 
   @Builder
   renameSheet() {
-    Column({ space: 16 }) {
-      Column({ space: 6 }) {
-        Text('重命名字体')
-          .fontFamily(this.appFontFamily('重命名字体'))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(HwColor.textPrimary)
+    Column({ space: 0 }) {
+      SheetTitleBar({
+        title: '重命名字体',
+        onClose: () => {
+          this.showRenameSheet = false;
+        }
+      })
+      Column({ space: 16 }) {
         Text('输入新名称，扩展名将自动保持 .ttf / .otf')
           .fontFamily(this.appFontFamily('输入新名称，扩展名将自动保持 .ttf / .otf'))
           .fontWeight(this.appFontWeight())
           .fontSize(12)
           .fontColor(HwColor.textSecondary)
-      }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%')
+          .width('100%')
 
       TextInput({ placeholder: '输入新字体名', text: this.renameDraft })
         .width('100%')
@@ -311,9 +313,12 @@ struct FontManagePage {
           })
       }
       .width('100%')
+      }
+      .width('100%')
+      .padding({ left: HwSpace.lg, right: HwSpace.lg, top: 4, bottom: 24 })
     }
     .width('100%')
-    .padding({ left: HwSpace.lg, right: HwSpace.lg, top: 16, bottom: 24 })
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   build() {
@@ -427,10 +432,12 @@ struct FontManagePage {
     .backgroundColor(this.isDarkMode ? HwColor.backgroundDark : HwColor.background)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .bindSheet($$this.showRenameSheet, this.renameSheet(), {
-      height: SheetSize.MEDIUM,
+      height: SheetSize.FIT_CONTENT,
       dragBar: true,
-            backgroundColor: MijiaSheetBackground,
+      backgroundColor: Color.Transparent,
       showClose: false,
+      blurStyle: sheetBlurStyle(),
+      systemMaterial: sheetSystemMaterial(),
       onDisappear: () => {
         this.renameIndex = -1;
       }

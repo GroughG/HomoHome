@@ -23,12 +23,16 @@
 
 import homeLayoutTest from './HomeLayout.test';
 import routerTest from './Router.test';
+import smartControlTest from './SmartControl.test';
 import localUnitTest from './LocalUnit.test';
 import deviceCompatibility from './compat/DeviceCompatibility.test';
+import accountProfileTest from './AccountProfile.test';
 
 export default function testsuite() {
   localUnitTest();
   routerTest();
   homeLayoutTest();
+  smartControlTest();
   deviceCompatibility();
+  accountProfileTest();
 }

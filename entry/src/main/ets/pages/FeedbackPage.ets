@@ -29,9 +29,13 @@ import {
   cardGlassBorderColor,
   cardGlassBorderWidth,
   cardMaterialModifier,
+  sheetBlurStyle,
+  sheetSurfaceGradient,
+  sheetSystemMaterial,
   surfaceCardBackground
 } from '../utils/SystemMaterial';
 import { IconCircleButton } from '../components/IconCircleButton';
+import { SheetTitleBar } from '../components/SheetTitleBar';
 import { AppBackground } from '../components/AppBackground';
 import { FeedbackLogService } from '../services/FeedbackLogService';
 
@@ -182,13 +186,14 @@ struct FeedbackPage {
 
   @Builder
   tutorialSheet() {
-    Column({ space: 18 }) {
-      Text('反馈教程')
-        .fontFamily(this.appFontFamily('反馈教程'))
-        .fontWeight(this.appFontWeight())
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(HwColor.textPrimary)
+    Column({ space: 0 }) {
+      SheetTitleBar({
+        title: '反馈教程',
+        onClose: () => {
+          this.showTutorialSheet = false;
+        }
+      })
+      Column({ space: 18 }) {
 
       Divider()
         .color('#14000000')
@@ -253,10 +258,12 @@ struct FeedbackPage {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .padding({ left: HwSpace.xl, right: HwSpace.xl, top: 4, bottom: 28 })
     }
-    .alignItems(HorizontalAlign.Start)
     .width('100%')
-    .padding({ left: HwSpace.xl, right: HwSpace.xl, top: 20, bottom: 28 })
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   build() {
@@ -425,11 +432,12 @@ struct FeedbackPage {
     .backgroundColor(this.isDarkMode ? HwColor.backgroundDark : HwColor.background)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .bindSheet($$this.showTutorialSheet, this.tutorialSheet(), {
-      height: SheetSize.MEDIUM,
+      height: SheetSize.FIT_CONTENT,
       dragBar: true,
-            backgroundColor: MijiaSheetBackground,
-      showClose: true,
-      
+      backgroundColor: Color.Transparent,
+      showClose: false,
+      blurStyle: sheetBlurStyle(),
+      systemMaterial: sheetSystemMaterial()
     })
     .keyboardShortcut(FunctionKey.ESC, [], () => {
       this.getUIContext().getRouter().back();

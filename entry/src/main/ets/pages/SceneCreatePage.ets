@@ -21,9 +21,12 @@ import {
   cardGlassBorderColor,
   cardGlassBorderWidth,
   cardMaterialModifier,
+  immersiveSheetOptions,
+  sheetSurfaceGradient,
   surfaceCardBackground
 } from '../utils/SystemMaterial';
 import { IconCircleButton } from '../components/IconCircleButton';
+import { SheetTitleBar } from '../components/SheetTitleBar';
 import { AppBackground } from '../components/AppBackground';
 import { xiaomiDataService } from '../services/XiaomiDataService';
 import { XiaomiDevice, XiaomiHome, LocalScene, LocalSceneAction, ALL_HOMES_ID } from '../models/XiaomiHomeModels';
@@ -69,6 +72,7 @@ struct SceneCreatePage {
   private roomNames: Map<string, string> = new Map();
   private roomNamesByDid: Map<string, string> = new Map();
   @State showDeviceSheet: boolean = false;
+  @State sheetScrollBodyHeight: number = 200;
 
   @State pickerDevice: XiaomiDevice | undefined = undefined;
   @State pickerControls: PropertyControlDescriptor[] = [];
@@ -358,35 +362,30 @@ struct SceneCreatePage {
     this.getUIContext().getRouter().back();
   }
 
+  sheetScrollHeight(maxHeight: number): number {
+    return Math.min(Math.max(this.sheetScrollBodyHeight, 80), maxHeight);
+  }
+
+  trackSheetBodyHeight(area: Area): void {
+    const height = area.height;
+    if (typeof height === 'number' && height > 0 &&
+      Math.abs(height - this.sheetScrollBodyHeight) >= 0.5) {
+      this.sheetScrollBodyHeight = height;
+    }
+  }
+
   @Builder
   devicePickerSheet() {
     Column({ space: 0 }) {
-      Row({ space: 12 }) {
-        Text(this.pickerDevice === undefined ? '选择设备' : this.pickerDevice.name)
-          .fontFamily(this.appFontFamily(this.pickerDevice === undefined ? '选择设备' : this.pickerDevice.name))
-          .fontWeight(this.appFontWeight())
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(HwColor.textPrimary)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        IconCircleButton({
-          symbol: $r('sys.symbol.xmark'),
-          buttonSize: 36,
-          iconSize: 18,
-          onAction: () => {
-            this.showDeviceSheet = false;
-            this.pickerDevice = undefined;
-            this.pickerControls = [];
-            this.pickerValues = [];
-          }
-        })
-      }
-      .width('100%')
-      .height(56)
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: HwSpace.lg, right: HwSpace.lg })
+      SheetTitleBar({
+        title: this.pickerDevice === undefined ? '选择设备' : this.pickerDevice.name,
+        onClose: () => {
+          this.showDeviceSheet = false;
+          this.pickerDevice = undefined;
+          this.pickerControls = [];
+          this.pickerValues = [];
+        }
+      })
 
       if (this.pickerDevice === undefined) {
         this.deviceListContent()
@@ -395,8 +394,7 @@ struct SceneCreatePage {
       }
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(MijiaSheetBackground)
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   /** 设备位置：家庭 · 房间（房间名优先按 did 从云端房间归属反查） */
@@ -495,14 +493,18 @@ struct SceneCreatePage {
           .width('100%')
           .padding({ left: HwSpace.lg, right: HwSpace.lg, bottom: 24 })
           .margin({ top: 12 })
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            this.trackSheetBodyHeight(newArea);
+          })
         }
         .width('100%')
-        .layoutWeight(1)
+        .height(this.sheetScrollHeight(500))
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
       }
     }
     .width('100%')
-    .layoutWeight(1)
+    .constraintSize({ maxHeight: 560 })
   }
 
   @Builder
@@ -586,9 +588,13 @@ struct SceneCreatePage {
           .width('100%')
           .padding({ left: HwSpace.lg, right: HwSpace.lg, bottom: 12 })
           .margin({ top: 12 })
+          .onAreaChange((_oldArea: Area, newArea: Area) => {
+            this.trackSheetBodyHeight(newArea);
+          })
         }
         .width('100%')
-        .layoutWeight(1)
+        .height(this.sheetScrollHeight(440))
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
 
         // 确认按钮固定在底部，避免控件过多时被滚动内容挤出屏幕
@@ -629,7 +635,7 @@ struct SceneCreatePage {
       }
     }
     .width('100%')
-    .layoutWeight(1)
+    .constraintSize({ maxHeight: 560 })
   }
 
   @Builder
@@ -751,12 +757,8 @@ struct SceneCreatePage {
             .onClick(() => {
               this.showDeviceSheet = true;
             })
-            .bindSheet($$this.showDeviceSheet, this.devicePickerSheet(), {
-              height: SheetSize.LARGE,
-              dragBar: true,
-            backgroundColor: MijiaSheetBackground,
-              showClose: false
-            })
+            .bindSheet($$this.showDeviceSheet, this.devicePickerSheet(),
+              immersiveSheetOptions(SheetSize.FIT_CONTENT))
 
             Column({ space: 12 }) {
               Row({ space: 12 }) {

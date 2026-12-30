@@ -43,6 +43,10 @@ import { MijiaSpecClient } from '../miot/MijiaSpecClient';
 import { LanDeviceTransport } from '../lan/LanDeviceTransport';
 import { LanDeviceSession } from '../models/LanDeviceSession';
 import { WidgetSyncService } from './WidgetSyncService';
+import { MiAccountProfileService } from '../cloud/MiAccountProfileService';
+import { AppSettingsStore } from '../storage/AppSettingsStore';
+
+const ACCOUNT_PROFILE_CACHE_KEY: string = 'mijia_account_profile_v1';
 
 export async function verifySessionExpired(client: MijiaApiClient): Promise<boolean> {
   try {
@@ -56,6 +60,7 @@ export async function verifySessionExpired(client: MijiaApiClient): Promise<bool
 export class XiaomiDataService {
   private mijiaAuth: MijiaAuthData | null = null;
   private mijiaClient: MijiaApiClient | null = null;
+  private profileCache: XiaomiUser | null = null;
   private readonly specParser: MIoTSpecParser = new MIoTSpecParser();
   private readonly mijiaSpecClient: MijiaSpecClient = new MijiaSpecClient();
   private readonly eventBus: DeviceEventBus = new DeviceEventBus();
@@ -86,6 +91,7 @@ export class XiaomiDataService {
     await SecureMijiaAuthStorage.save(auth);
     this.mijiaAuth = auth;
     this.mijiaClient = new MijiaApiClient(auth);
+    this.profileCache = null;
   }
 
   async getMijiaAuth(): Promise<MijiaAuthData | null> {
@@ -95,15 +101,65 @@ export class XiaomiDataService {
     return SecureMijiaAuthStorage.load();
   }
 
-  /**
-   * UNVERIFIED: the current `sid=mijia` QR login flow does not expose a
-   * verified Xiaomi account nickname/avatar endpoint. The upstream OAuth
-   * profile endpoint requires an OAuth access token and client id, which this
-   * login path intentionally does not use. Keep this method returning null
-   * instead of fabricating a request URL or response.
-   */
   async getUserProfile(): Promise<XiaomiUser | null> {
-    return null;
+    if (this.profileCache !== null) {
+      return this.profileCache;
+    }
+    await this.ensureReady();
+    const auth = this.mijiaAuth;
+    if (auth === null) return null;
+    const profile = await MiAccountProfileService.fetch(auth);
+    if (profile === null) return this.loadCachedProfile(auth.userId);
+    if ((profile.passToken.length > 0 && profile.passToken !== auth.passToken) ||
+      (profile.cUserId.length > 0 && profile.cUserId !== auth.cUserId)) {
+      if (profile.passToken.length > 0) auth.passToken = profile.passToken;
+      if (profile.cUserId.length > 0) auth.cUserId = profile.cUserId;
+      try {
+        await SecureMijiaAuthStorage.save(auth);
+      } catch (err) {
+        Logger.warn('save rotated mijia auth failed, %{public}s', String(err));
+      }
+      this.mijiaClient?.updateAuth(auth);
+    }
+    if (!profile.profileReady) {
+      return this.loadCachedProfile(auth.userId);
+    }
+    const user: XiaomiUser = {
+      uid: auth.userId,
+      nickname: profile.nickname,
+      avatarUrl: profile.avatarUrl
+    };
+    if (user.nickname.length === 0 && user.avatarUrl.length === 0) {
+      return this.loadCachedProfile(auth.userId);
+    }
+    this.profileCache = user;
+    this.saveCachedProfile(user);
+    return user;
+  }
+
+  private loadCachedProfile(expectedUid: string): XiaomiUser | null {
+    if (expectedUid.length === 0) return null;
+    try {
+      const raw = AppSettingsStore.getString(ACCOUNT_PROFILE_CACHE_KEY, '');
+      if (raw.length === 0) return null;
+      const data = JSON.parse(raw) as Record<string, Object>;
+      const uid = data['uid'] === undefined ? '' : String(data['uid']);
+      if (uid !== expectedUid) return null;
+      return {
+        uid: uid,
+        nickname: data['nickname'] === undefined ? '' : String(data['nickname']),
+        avatarUrl: data['avatarUrl'] === undefined ? '' : String(data['avatarUrl'])
+      };
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  private saveCachedProfile(user: XiaomiUser): void {
+    try {
+      AppSettingsStore.setString(ACCOUNT_PROFILE_CACHE_KEY, JSON.stringify(user));
+    } catch (_err) {
+    }
   }
 
   async isAuthenticated(): Promise<boolean> {
@@ -310,6 +366,7 @@ export class XiaomiDataService {
   async clearSession(): Promise<void> {
     this.mijiaAuth = null;
     this.mijiaClient = null;
+    this.profileCache = null;
     const transports = Array.from(this.lanTransports.values());
     this.lanTransports.clear();
     this.lanSessionSignatures.clear();

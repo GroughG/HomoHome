@@ -36,6 +36,9 @@ export struct HomeDeviceCard {
   @Prop isPowerKnown: boolean = false;
   @Prop isPowerOn: boolean = false;
   @Prop isPending: boolean = false;
+  @Prop isWirelessSwitch: boolean = false;
+  @Prop airerMotionKind: string = '';
+  @Prop airerBusy: boolean = false;
   @Prop isDarkMode: boolean = false;
   @Prop glassCardEnabled: boolean = true;
   @Prop immersiveLightEnabled: boolean = true;
@@ -46,6 +49,7 @@ export struct HomeDeviceCard {
   @State private iconLoadFailed: boolean = false;
   onOpen: () => void = () => {};
   onToggle: () => void = () => {};
+  onAirerCommand: (kind: string) => void = (): void => {};
 
   onIconUrlChange(): void {
     this.iconLoadFailed = false;
@@ -88,6 +92,8 @@ export struct HomeDeviceCard {
   build() {
     if (this.appearance === 'tank') {
       this.tankCard()
+    } else if (this.appearance === 'airer') {
+      this.airerCard()
     } else if (this.appearance === 'rooms' || this.appearance === 'scenes') {
       this.deviceRow()
     } else {
@@ -95,12 +101,124 @@ export struct HomeDeviceCard {
     }
   }
 
+  private airerStatusLabel(): string {
+    if (!this.online) return '离线';
+    if (this.airerMotionKind === 'up') return '上升中';
+    if (this.airerMotionKind === 'down') return '下降中';
+    if (this.airerMotionKind === 'pause') return '已停止';
+    return '状态未知';
+  }
+
+  private airerStatusColor(): ResourceColor {
+    if (!this.online) return '#D97706';
+    if (this.airerMotionKind === 'up' || this.airerMotionKind === 'down') return HwColor.primary;
+    return this.textSecondaryColor;
+  }
+
+  @Builder
+  airerCommandButton(label: string, icon: Resource, kind: string) {
+    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+      Row({ space: 6 }) {
+        SymbolGlyph(icon)
+          .fontSize(18)
+          .fontColor([this.airerMotionKind === kind ? Color.White : HwColor.textSecondary])
+        Text(label)
+          .fontFamily(this.nameFontFamily)
+          .fontWeight(FontWeight.Medium)
+          .fontSize(14)
+          .fontColor(this.airerMotionKind === kind ? Color.White : this.textPrimaryColor)
+      }
+      .justifyContent(FlexAlign.Center)
+    }
+    .layoutWeight(1)
+    .height(44)
+    .padding(0)
+    .backgroundColor(this.airerMotionKind === kind ? HwColor.primary :
+      (this.isDarkMode ? '#2C3A48' : '#EAF0F5'))
+    .enabled(this.online && !this.airerBusy)
+    .accessibilityText(label + this.displayName)
+    .onClick(() => {
+      this.onAirerCommand(kind);
+    })
+  }
+
+  @Builder
+  airerCard() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        this.deviceIconBlock()
+        Column({ space: 4 }) {
+          Text(this.displayName)
+            .fontFamily(this.nameFontFamily)
+            .fontWeight(FontWeight.Medium)
+            .fontSize(15)
+            .fontColor(this.online ? this.textPrimaryColor : this.textSecondaryColor)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Row({ space: 6 }) {
+            Circle()
+              .width(6)
+              .height(6)
+              .fill(this.airerStatusColor())
+            Text(this.airerStatusLabel())
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.airerStatusColor())
+            if (this.locationText.length > 0) {
+              Circle().width(3).height(3).fill(this.textSecondaryColor).opacity(0.6)
+              Text(this.locationText)
+                .fontSize(12)
+                .fontColor(this.textSecondaryColor)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        if (this.isFavorite) {
+          SymbolGlyph($r('sys.symbol.star_fill'))
+            .fontSize(14)
+            .fontColor(['#F5A623'])
+        }
+      }
+      .width('100%')
+      .onClick(() => {
+        this.onOpen();
+      })
+
+      Row({ space: 8 }) {
+        this.airerCommandButton('上升', $r('sys.symbol.chevron_up'), 'up')
+        this.airerCommandButton('停止', $r('sys.symbol.pause'), 'pause')
+        this.airerCommandButton('下降', $r('sys.symbol.chevron_down'), 'down')
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(18)
+    .constraintSize({ minHeight: 150 })
+    .borderRadius(24)
+    .backgroundColor(deviceCardBackground(this.glassCardEnabled, this.isDarkMode, false))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .visualEffect(buildCardPointLightEffect(this.immersiveLightEnabled, this.isDarkMode))
+    .attributeModifier(cardMaterialModifier(
+      this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
+  }
+
   @Builder
   rowPower() {
     Button({ type: ButtonType.Capsule }) {
-      if (this.isPending) {
+      if (this.isPending && !this.isPowerKnown && !this.isWirelessSwitch) {
         LoadingProgress().width(21).height(21).color(HwColor.primary)
-      } else if (this.appearance === 'rooms' && this.isPowerKnown) {
+      } else if (this.appearance === 'rooms' && this.isPowerKnown && !this.isWirelessSwitch) {
         Row() {
           Row().width(22).height(22).borderRadius(11).backgroundColor(Color.White)
         }
@@ -109,18 +227,21 @@ export struct HomeDeviceCard {
         .backgroundColor(this.isPowerOn ? HwColor.primary : (this.isDarkMode ? '#526273' : '#CDD2D8'))
       } else {
         Stack() {
-          SymbolGlyph(this.isPowerKnown ? $r('sys.symbol.power') : $r('sys.symbol.arrow_counterclockwise'))
+          SymbolGlyph(this.isWirelessSwitch ? $r('sys.symbol.hand_tap') :
+            (this.isPowerKnown ? $r('sys.symbol.power') : $r('sys.symbol.arrow_counterclockwise')))
             .fontSize(21)
-            .fontColor([this.isPowerOn && this.isPowerKnown || this.isDarkMode ? Color.White : HwColor.textPrimary])
+            .fontColor([this.isWirelessSwitch ? HwColor.primary :
+              (this.isPowerOn && this.isPowerKnown || this.isDarkMode ? Color.White : HwColor.textPrimary)])
         }
         .width(this.appearance === 'tank' ? 42 : 38).aspectRatio(1).borderRadius(24)
-        .backgroundColor(this.isPowerOn && this.isPowerKnown ? '#00BAFA' :
-          (this.isDarkMode ? '#435367' : '#E3EBF3'))
+        .backgroundColor(this.isWirelessSwitch ? HwColor.accentFill :
+          (this.isPowerOn && this.isPowerKnown ? '#00BAFA' : (this.isDarkMode ? '#435367' : '#E3EBF3')))
       }
     }
     .width(48).height(48).padding(0).backgroundColor(Color.Transparent)
     .enabled(!this.isPending)
-    .accessibilityText(this.displayName + '，' + this.statusText + (this.isPowerKnown ? '，切换电源' : '，刷新状态'))
+    .accessibilityText(this.displayName + '，' + this.statusText +
+      (this.isWirelessSwitch ? '，发送单击' : (this.isPowerKnown ? '，切换电源' : '，刷新状态')))
     .onClick(() => this.onToggle())
   }
 
@@ -221,55 +342,17 @@ export struct HomeDeviceCard {
 
   @Builder
   classicCard() {
-    Stack({ alignContent: this.leftHandMode ? Alignment.TopStart : Alignment.TopEnd }) {
-      Column() {
-        Row() {
-          if (this.routerReading?.count !== undefined && this.leftHandMode) {
-            this.routerCount()
-          }
-          if (this.leftHandMode) {
-            if (this.hasQuickSwitch) {
-              Blank().width(44)
-            }
-            if (this.isFavorite) {
-              SymbolGlyph($r('sys.symbol.star_fill'))
-                .fontSize(14)
-                .fontColor(['#F5A623'])
-                .margin({ left: 6 })
-            }
-            Blank().layoutWeight(1)
-            this.deviceIconBlock()
-          } else {
-            this.deviceIconBlock()
-            Blank().layoutWeight(1)
-            if (this.routerReading?.count !== undefined) {
-              this.routerCount()
-            }
-            if (this.isFavorite) {
-              SymbolGlyph($r('sys.symbol.star_fill'))
-                .fontSize(14)
-                .fontColor(['#F5A623'])
-                .margin({ right: 6 })
-            }
-            if (this.hasQuickSwitch) {
-              Blank().width(44)
-            }
-          }
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Top)
-        .animation({ duration: 240, curve: Curve.EaseInOut })
-
-        Blank().height(12)
-
+    Column() {
+      Row({ space: 8 }) {
         Column({ space: 4 }) {
           Text(this.displayName)
             .fontFamily(this.nameFontFamily)
             .fontWeight(FontWeight.Medium)
-            .fontSize(16)
+            .fontSize(15)
             .fontColor(this.online ? this.textPrimaryColor : this.textSecondaryColor)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
           Row({ space: 5 }) {
             if (this.showStatus) {
               Circle()
@@ -287,7 +370,7 @@ export struct HomeDeviceCard {
               Circle().width(3).height(3).fill(this.textSecondaryColor).opacity(0.6)
             }
             Text((this.routerReading && routerSpeeds(this.routerReading)) || this.locationText || '未分配房间')
-              .minFontSize(9)
+              .minFontSize(10)
               .maxFontSize(12)
               .fontSize(12)
               .fontColor(this.textSecondaryColor)
@@ -298,68 +381,98 @@ export struct HomeDeviceCard {
           .width('100%')
           .alignItems(VerticalAlign.Center)
         }
-        .width('100%')
+        .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
+        if (this.routerReading?.count !== undefined) {
+          this.routerCount()
+        }
+        if (this.isFavorite) {
+          SymbolGlyph($r('sys.symbol.star_fill'))
+            .fontSize(14)
+            .fontColor(['#F5A623'])
+        }
       }
       .width('100%')
-      .constraintSize({ minHeight: 138 })
-      .padding(16)
-      .borderRadius(20)
-      .backgroundColor(deviceCardBackground(
-        this.glassCardEnabled,
-        this.isDarkMode,
-        this.online && this.hasQuickSwitch && this.isPowerOn
-      ))
-      .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
-      .border({
-        width: cardGlassBorderWidth(this.glassCardEnabled),
-        color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
-      })
-      .visualEffect(buildCardPointLightEffect(this.immersiveLightEnabled, this.isDarkMode))
-      .attributeModifier(cardMaterialModifier(
-        this.glassCardEnabled,
-        this.immersiveLightEnabled,
-        this.isDarkMode,
-        this.online && this.hasQuickSwitch && this.isPowerOn,
-        true
-      ))
-      .stateStyles({
-        pressed: {
-          .opacity(0.84)
-        },
-        normal: {
-          .opacity(1)
-        }
-      })
-      .onClick(() => {
-        this.onOpen();
-      })
+      .alignItems(VerticalAlign.Top)
 
-      if (this.hasQuickSwitch) {
-        Button({ type: ButtonType.Circle }) {
-          if (this.isPending) {
-            LoadingProgress().width(22).height(22).color(HwColor.primary)
-          } else {
-            SymbolGlyph(this.isPowerKnown ? $r('sys.symbol.power') : $r('sys.symbol.arrow_counterclockwise'))
-              .fontSize(20)
-              .fontColor([this.isPowerOn
-                ? Color.White : (this.isDarkMode ? '#CBD9E4' : '#4A5568')])
+      Blank().layoutWeight(1)
+
+      Row() {
+        if (this.leftHandMode) {
+          if (this.hasQuickSwitch) {
+            this.classicPowerButton()
+          }
+          Blank()
+          this.deviceIconBlock()
+        } else {
+          this.deviceIconBlock()
+          Blank()
+          if (this.hasQuickSwitch) {
+            this.classicPowerButton()
           }
         }
-        .width(36)
-        .height(36)
-        .responseRegion({ x: -4, y: -4, width: 44, height: 44 })
-        .margin(this.leftHandMode ? { top: 16, left: 16 } : { top: 16, right: 16 })
-        .backgroundColor(this.isPowerOn && !this.isPending
-          ? HwColor.primary : (this.isDarkMode ? '#2C3A48' : '#D9E5F0'))
-        .animation({ duration: 240, curve: Curve.EaseInOut })
-        .accessibilityText(this.displayName + '，' + this.statusText +
-          (this.isPowerKnown ? '，切换电源' : '，刷新状态'))
-        .onClick(() => {
-          this.onToggle();
-        })
       }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
     }
     .width('100%')
+    .constraintSize({ minHeight: 150 })
+    .padding(18)
+    .borderRadius(24)
+    .backgroundColor(deviceCardBackground(
+      this.glassCardEnabled,
+      this.isDarkMode,
+      this.online && this.hasQuickSwitch && this.isPowerOn
+    ))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .visualEffect(buildCardPointLightEffect(this.immersiveLightEnabled, this.isDarkMode))
+    .attributeModifier(cardMaterialModifier(
+      this.glassCardEnabled,
+      this.immersiveLightEnabled,
+      this.isDarkMode,
+      this.online && this.hasQuickSwitch && this.isPowerOn,
+      true
+    ))
+    .stateStyles({
+      pressed: {
+        .opacity(0.84)
+      },
+      normal: {
+        .opacity(1)
+      }
+    })
+    .onClick(() => {
+      this.onOpen();
+    })
+  }
+
+  @Builder
+  classicPowerButton() {
+    Button({ type: ButtonType.Circle }) {
+      if (this.isPending && !this.isPowerKnown && !this.isWirelessSwitch) {
+        LoadingProgress().width(22).height(22).color(HwColor.primary)
+      } else {
+        SymbolGlyph(this.isWirelessSwitch ? $r('sys.symbol.hand_tap') :
+          (this.isPowerKnown ? $r('sys.symbol.power') : $r('sys.symbol.arrow_counterclockwise')))
+          .fontSize(20)
+          .fontColor([this.isWirelessSwitch ? HwColor.primary :
+            (this.isPowerOn ? Color.White : (this.isDarkMode ? '#CBD9E4' : '#4A5568'))])
+      }
+    }
+    .width(40)
+    .height(40)
+    .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+    .backgroundColor(this.isWirelessSwitch ? HwColor.accentFill :
+      (this.isPowerOn && this.isPowerKnown ? HwColor.primary : (this.isDarkMode ? '#2C3A48' : '#D9E5F0')))
+    .animation({ duration: 240, curve: Curve.EaseInOut })
+    .accessibilityText(this.displayName + '，' + this.statusText +
+      (this.isWirelessSwitch ? '，发送单击' : (this.isPowerKnown ? '，切换电源' : '，刷新状态')))
+    .onClick(() => {
+      this.onToggle();
+    })
   }
 }

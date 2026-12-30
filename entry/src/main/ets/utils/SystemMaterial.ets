@@ -146,6 +146,28 @@ export function buildPillSystemMaterial(
   }
 }
 
+/** 半模态右上角关闭按钮：最高档沉浸光感，支持交互形变与较强光感反馈。 */
+export function buildSheetCloseMaterial(
+  glassEnabled: boolean,
+  immersiveLightEnabled: boolean,
+  isDark: boolean
+): uiMaterial.Material | undefined {
+  if (!glassEnabled || !supportsApi26ImmersiveMaterial()) {
+    return undefined;
+  }
+  try {
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.REGULAR,
+      materialColor: isDark ? '#66202B38' : '#AAFFFFFF',
+      applyShadow: true,
+      interactive: true,
+      lightEffect: immersiveLightEnabled ? { color: isDark ? '#CC9BC8FF' : '#FFFFFFFF' } : null
+    });
+  } catch (_err) {
+    return undefined;
+  }
+}
+
 /**
  * 构建鸿蒙 6 兼容的点光源边缘特效；在 HarmonyOS 7 (API 26+) 启用了原生 uiMaterial 时自动让位避免重复叠加。
  */
@@ -244,14 +266,14 @@ export const legacyMaterialModifier: LegacyMaterialModifier = new LegacyMaterial
 
 /** 弹窗半模态（bindSheet）HarmonyOS 7 原生沉浸材质 */
 export function sheetSystemMaterial(): uiMaterial.Material | undefined {
-  const glass = AppStorage.get<boolean>('glassCardEnabled');
-  if (glass === false || !supportsApi26ImmersiveMaterial()) {
+  if (!supportsApi26ImmersiveMaterial()) {
     return undefined;
   }
   try {
     return new uiMaterial.ImmersiveMaterial({
       style: uiMaterial.ImmersiveStyle.THICK,
-      applyShadow: true
+      applyShadow: true,
+      lightEffect: { color: '#66FFFFFF' }
     });
   } catch (_err) {
     return undefined;
@@ -325,6 +347,18 @@ export function pillMaterialModifier(
   );
 }
 
+export function sheetCloseMaterialModifier(
+  glassEnabled: boolean,
+  immersiveLightEnabled: boolean,
+  isDark: boolean
+): AttributeModifier<CommonAttribute> {
+  return new SafeSystemMaterialModifier(
+    buildSheetCloseMaterial(glassEnabled, immersiveLightEnabled, isDark),
+    immersiveLightEnabled,
+    isDark
+  );
+}
+
 export function safeMaterialModifier(material: uiMaterial.Material | undefined): AttributeModifier<CommonAttribute> {
   return new SafeSystemMaterialModifier(material);
 }
@@ -333,8 +367,40 @@ export function sheetBlurStyle(): BlurStyle | undefined {
   if (supportsApi26ImmersiveMaterial()) {
     return undefined;
   }
-  const glass = AppStorage.get<boolean>('glassCardEnabled');
-  return glass === true ? BlurStyle.Thick : undefined;
+  return BlurStyle.Thick;
+}
+
+/** 半模态统一选项：系统沉浸材质 + 模糊回退，避免每个页面各写一套。 */
+export function immersiveSheetOptions(height: SheetSize | Length, onDisappear?: () => void): SheetOptions {
+  const options: SheetOptions = {
+    height: height,
+    dragBar: true,
+    backgroundColor: Color.Transparent,
+    showClose: false,
+    blurStyle: sheetBlurStyle(),
+    systemMaterial: sheetSystemMaterial()
+  };
+  if (onDisappear !== undefined) {
+    options.onDisappear = onDisappear;
+  }
+  return options;
+}
+
+/** 半模态顶部渐进过渡：顶部通透露出模糊材质，往下过渡到稳定可读的底色。 */
+export function sheetSurfaceGradient(isDark: boolean): LinearGradientOptions {
+  const clear = isDark ? '#001A222B' : '#00F5F7FA';
+  const mid = isDark ? '#B31A222B' : '#B3F5F7FA';
+  const base = isDark ? '#1A222B' : '#F5F7FA';
+  const colors: Array<[ResourceColor, number]> = [
+    [clear, 0.0],
+    [mid, 0.07],
+    [base, 0.15],
+    [base, 1.0]
+  ];
+  return {
+    angle: 180,
+    colors: colors
+  };
 }
 
 /** 子页面与标签页顶部导航栏通透沉浸背景（有壁纸/预设时完全透明无边界，与首页完全一致） */

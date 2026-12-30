@@ -14,6 +14,11 @@ export function isTank(device: XiaomiDevice): boolean {
   return device.model.includes('.fishbowl.') || device.urn.includes(':device:fish-tank:');
 }
 
+export function isAirer(device: XiaomiDevice): boolean {
+  const text = `${device.model} ${device.urn}`.toLowerCase();
+  return text.includes('airer') || text.includes(':device:airer:');
+}
+
 export interface HomeSections {
   featured: HomeCard[];
   regular: HomeCard[];

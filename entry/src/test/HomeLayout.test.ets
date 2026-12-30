@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from '@ohos/hypium';
 import { parseXiaomiDevice } from '../main/ets/models/XiaomiHomeModels';
-import { homeSections, isTank, validLayout } from '../main/ets/utils/HomeLayout';
+import { homeSections, isAirer, isTank, validLayout } from '../main/ets/utils/HomeLayout';
 import { HOME_WALLPAPERS, wallpaperSource } from '../main/ets/utils/HomeWallpaper';
 import { HOME_LAYOUTS, homePhotoName, homePhotoScale, isHomePhoto, wallpaperKey } from '../main/ets/storage/HomeWallpaperStore';
 import { HomeCard } from '../main/ets/utils/HomeSwitch';
@@ -105,6 +105,19 @@ export default function homeLayoutTest() {
       expect(result.offline.length).assertEqual(0);
       expect(result.regular.length).assertEqual(0);
       expect(homeSections([card], false, true).offlineCount).assertEqual(1);
+    });
+    it('airerStaysInOriginalRegularOrder', 0, () => {
+      const card: HomeCard = {
+        key: 'airer',
+        device: parseXiaomiDevice({ 'did': 'airer', 'model': 'xiaomi.airer.0002', 'isOnline': false })
+      };
+      expect(isAirer(card.device)).assertTrue();
+      const sections = homeSections([card], false, false);
+      expect(sections.regular.length).assertEqual(1);
+      expect(sections.regular[0].key).assertEqual('airer');
+      expect(sections.featured.length).assertEqual(0);
+      expect(sections.offline.length).assertEqual(0);
+      expect(sections.deviceCount).assertEqual(1);
     });
   });
 }

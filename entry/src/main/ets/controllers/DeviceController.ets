@@ -123,9 +123,9 @@ export class DeviceController {
   async setReadableSwitch(did: string, siid: number, piid: number, expected: boolean): Promise<boolean | undefined> {
     await this.writeProperty(did, siid, piid, expected);
     let actual: boolean | undefined = undefined;
-    // 部分固件先确认收到指令，稍后才更新属性。仅重读，不重复写入。
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) await new Promise<void>((resolve) => { setTimeout(resolve, 700); });
+    // 部分固件/云端先确认收到指令，稍后才更新属性：按 500ms 间隔最多回读 5 次，绝不重复写入。
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await new Promise<void>((resolve) => { setTimeout(resolve, 500); });
       try {
         actual = switchState(await this.getProperty(did, siid, piid));
         if (actual === expected) break;

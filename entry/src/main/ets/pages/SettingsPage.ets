@@ -239,7 +239,7 @@ struct SettingsPage {
   showClearAllDialog(): void {
     this.getUIContext().showAlertDialog({
       title: '清空所有记住的设置项',
-      message: '确定要清空所有记住的设置项吗？包括背景、家庭选择、默认页面、更新频率等。',
+      message: '确定要清空所有记住的设置项吗？包括排序、温度、字体、背景、外观等。',
       primaryButton: {
         value: '取消',
         action: () => {
@@ -533,41 +533,6 @@ struct SettingsPage {
               .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
               .clip(true)
 
-              // 平滑切换
-              Row({ space: 12 }) {
-                Column({ space: 4 }) {
-                  Text('平滑切换')
-                    .fontFamily(this.appFontFamily('平滑切换'))
-                    .fontWeight(this.appFontWeight())
-                    .fontSize(16)
-                    .fontColor(this.pcLayoutEnabled ? HwColor.textSecondary : HwColor.textPrimary)
-                  Text(this.pcLayoutEnabled ? '侧边导航布局下不可用' : '底栏切换带平滑动效')
-                    .fontFamily(this.appFontFamily(this.pcLayoutEnabled ? '侧边导航布局下不可用' : '底栏切换带平滑动效'))
-                    .fontWeight(this.appFontWeight())
-                    .fontSize(12)
-                    .fontColor(MijiaOverviewCardText)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-                Toggle({ type: ToggleType.Switch, isOn: this.homeSmoothSwitch })
-                  .selectedColor(HwColor.primary)
-                  .enabled(!this.pcLayoutEnabled)
-                  .onChange((isOn: boolean) => {
-                    this.updateBoolean('homeSmoothSwitch', isOn);
-                  })
-              }
-              .width('100%')
-              .padding(HwSpace.lg)
-              .borderRadius(HwRadius.card)
-              .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
-              .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
-              .border({
-                width: cardGlassBorderWidth(this.glassCardEnabled),
-                color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
-              })
-              .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
-              .clip(true)
-
               // 华氏度
               Row({ space: 12 }) {
                 Column({ space: 4 }) {
@@ -751,7 +716,7 @@ struct SettingsPage {
                     .fontWeight(this.appFontWeight())
                     .fontSize(16)
                     .fontColor(HwColor.danger)
-                  Text('包括背景、家庭选择、默认页面、更新频率等')
+                  Text('包括排序、温度、字体、背景、外观等')
                     .fontFamily(this.appFontFamily('包括背景、家庭选择、默认页面、更新频率等'))
                     .fontWeight(this.appFontWeight())
                     .fontSize(12)

@@ -29,11 +29,13 @@ export interface XiaomiHttpResponse {
   status: number;
   body: string;
   headers: Record<string, string>;
+  cookies: string;
 }
 
 export interface XiaomiHttpRequestOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
+  maxRedirects?: number;
 }
 
 export class XiaomiHttpClient {
@@ -78,6 +80,9 @@ export class XiaomiHttpClient {
         expectDataType: http.HttpDataType.STRING,
         usingCache: false
       };
+      if (options?.maxRedirects !== undefined) {
+        requestOptions.maxRedirects = options.maxRedirects;
+      }
       if (options?.headers !== undefined) {
         requestOptions.header = options.headers;
       }
@@ -105,7 +110,8 @@ export class XiaomiHttpClient {
       return {
         status: Number(response.responseCode),
         body: result,
-        headers: headers
+        headers: headers,
+        cookies: typeof response.cookies === 'string' ? response.cookies : ''
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

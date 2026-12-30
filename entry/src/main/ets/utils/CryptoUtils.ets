@@ -46,6 +46,10 @@ export function sha1Hex(value: string): string {
   return bytesToHex(sha1Bytes(stringToBytes(value)));
 }
 
+export function sha1Raw(value: string): Uint8Array {
+  return sha1Bytes(stringToBytes(value));
+}
+
 export function buildOauthState(uuid: string): string {
   const deviceId = `ha.${uuid}`;
   return sha1Hex(`d=${deviceId}`);

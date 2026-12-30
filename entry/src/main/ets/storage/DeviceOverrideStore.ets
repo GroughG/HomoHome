@@ -14,6 +14,7 @@
 import { AppSettingsStore } from './AppSettingsStore';
 
 const NAME_OVERRIDES_KEY: string = 'device_name_overrides_v1';
+const ROOM_OVERRIDES_KEY: string = 'device_room_overrides_v1';
 const FAVORITES_KEY: string = 'favorite_device_dids_v1';
 
 export class DeviceOverrideStore {
@@ -51,6 +52,33 @@ export class DeviceOverrideStore {
       if (name) next[key] = name;
     }
     AppSettingsStore.setString(NAME_OVERRIDES_KEY, JSON.stringify(next));
+    AppStorage.setOrCreate('deviceNameVersion', (AppStorage.get<number>('deviceNameVersion') ?? 0) + 1);
+  }
+
+  static loadRoomOverrides(): Record<string, string> {
+    const raw = AppSettingsStore.getString(ROOM_OVERRIDES_KEY, '');
+    if (raw.length === 0) {
+      return {} as Record<string, string>;
+    }
+    try {
+      return JSON.parse(raw) as Record<string, string>;
+    } catch (_err) {
+      return {} as Record<string, string>;
+    }
+  }
+
+  /** 按键的本地房间覆盖；空字符串表示恢复跟随设备所在房间。 */
+  static setRoomOverrides(changes: Record<string, string>): void {
+    const rooms = DeviceOverrideStore.loadRoomOverrides();
+    const next: Record<string, string> = {};
+    for (const key of Object.keys(rooms)) {
+      if (changes[key] === undefined) next[key] = rooms[key];
+    }
+    for (const key of Object.keys(changes)) {
+      const room = changes[key].trim();
+      if (room) next[key] = room;
+    }
+    AppSettingsStore.setString(ROOM_OVERRIDES_KEY, JSON.stringify(next));
     AppStorage.setOrCreate('deviceNameVersion', (AppStorage.get<number>('deviceNameVersion') ?? 0) + 1);
   }
 
