@@ -20,6 +20,10 @@ build/
 **/build/
 entry/.test/
 .test/
+**/.preview/
+
+# Internal AppTest draft/assets
+design/apptest/
 
 # ---- Build artifacts ----
 *.hap

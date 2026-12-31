@@ -81,6 +81,8 @@ export struct PropertyControl {
   @Prop nativeSurface: boolean = false;
   // 设备详情页可显式指定卡片圆角，其他页面保持各自默认值。
   @Prop cardRadius: number = 0;
+  // 晾衣架升降百分比按整数显示，避免出现 37.5% 这类小数。
+  @Prop integerDisplay: boolean = false;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageLink('glassCardEnabled') glassCardEnabled: boolean = true;
   @StorageLink('immersiveLightEnabled') immersiveLightEnabled: boolean = true;
@@ -244,6 +246,9 @@ export struct PropertyControl {
   }
 
   private formatNumber(value: number): string {
+    if (this.integerDisplay) {
+      return String(Math.round(value));
+    }
     return String(this.roundStepValue(value));
   }
 

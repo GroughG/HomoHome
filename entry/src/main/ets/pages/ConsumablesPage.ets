@@ -22,7 +22,7 @@
  */
 
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { translateMiotText } from '../components/CapabilityRenderer';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
 import { HwColor, HwRadius, HwSpace, MijiaOverviewCard, MijiaOverviewCardText, MijiaOverviewCardValue } from '../utils/DesignTokens';
@@ -319,6 +319,7 @@ struct ConsumablesPage {
     })
     }
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {
@@ -347,6 +348,7 @@ struct ConsumablesPage {
       }
     })
     .titleMode(HdsNavigationTitleMode.MINI)
+    .mode(NavigationMode.Stack)
     .hideBackButton(false)
     .bindToScrollable([this.scroller])
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])

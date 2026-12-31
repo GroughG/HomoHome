@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">HomoHome Roof H blue</title>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0A59F7"/>
+  <g>
+    <rect x="64" y="56" width="44" height="144" rx="22" fill="#FFFFFF"/>
+    <rect x="148" y="56" width="44" height="144" rx="22" fill="#FFFFFF"/>
+    <path d="M84 154 L128 116 L172 154" fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

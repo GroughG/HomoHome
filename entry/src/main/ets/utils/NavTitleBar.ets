@@ -12,7 +12,13 @@
  */
 
 import { LengthMetrics } from '@kit.ArkUI';
-import { hdsMaterial, ScrollEffectOptions, ScrollEffectType, TitleBarStyleOptions } from '@kit.UIDesignKit';
+import {
+  hdsMaterial,
+  PaddingOptions,
+  ScrollEffectOptions,
+  ScrollEffectType,
+  TitleBarStyleOptions
+} from '@kit.UIDesignKit';
 
 /**
  * 沉浸光感「精美」档：设备支持 IMMERSIVE 材质时用 EXQUISITE，否则按官方建议回退 SMOOTH 以免卡顿。
@@ -95,4 +101,26 @@ export function gradientBlurStyle(isDark: boolean, lightInitialTitle: boolean = 
       }
     }
   };
+}
+
+/** PC 宽屏首页使用无模糊标题栏，避免顶部再出现一层渐变磨砂；手机仍使用 gradientBlurStyle。 */
+export function flatTitleBarStyle(isDark: boolean): TitleBarStyleOptions {
+  const base = gradientBlurStyle(isDark);
+  return {
+    scrollEffectOpts: { enableScrollEffect: false },
+    originalStyle: base.originalStyle,
+    scrollEffectStyle: base.scrollEffectStyle
+  };
+}
+
+/**
+ * PC 自由窗口标题栏三键避让：隐藏系统标题栏后，右上角三键仍会覆盖在页面顶部。
+ * 仅 2in1 窗口会写入非零宽度；手机、平板保持 undefined，不改变原有标题栏布局。
+ */
+export function titleBarEndPadding(): PaddingOptions | undefined {
+  const measured = AppStorage.get<number>('windowTitleButtonWidth') ?? 0;
+  const is2in1 = AppStorage.get<boolean>('is2in1') ?? false;
+  // 首帧构建早于 loadContent 回调，2in1 先按三键区实测宽度上限预留，避免菜单与窗口按钮重叠。
+  const width = Math.max(measured, is2in1 ? 160 : 0);
+  return width > 0 ? { end: LengthMetrics.vp(width) } : undefined;
 }

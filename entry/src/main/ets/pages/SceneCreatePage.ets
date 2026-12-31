@@ -12,7 +12,7 @@
  */
 
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { common } from '@kit.AbilityKit';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
 import { HwColor, HwRadius, HwSpace, MijiaOverviewCard, MijiaOverviewCardText, MijiaOverviewCardValue, MijiaSheetBackground } from '../utils/DesignTokens';
@@ -892,6 +892,7 @@ struct SceneCreatePage {
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     }
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {
@@ -908,6 +909,7 @@ struct SceneCreatePage {
       }
     })
     .titleMode(HdsNavigationTitleMode.MINI)
+    .mode(NavigationMode.Stack)
     .hideBackButton(false)
     .bindToScrollable([this.scroller])
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])

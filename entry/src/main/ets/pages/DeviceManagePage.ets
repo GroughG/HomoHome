@@ -13,7 +13,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { deviceSymbol } from '../utils/DeviceSymbol';
 import { userMessage } from '../models/XiaomiErrors';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
@@ -709,6 +709,7 @@ export struct DeviceManagePage {
     .hideBackButton(false)
     .hideToolBar(true, true)
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {

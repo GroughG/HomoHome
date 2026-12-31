@@ -22,7 +22,7 @@
  */
 
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { text } from '@kit.ArkGraphics2D';
@@ -447,6 +447,7 @@ struct FontManagePage {
     })
     }
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {
@@ -463,6 +464,7 @@ struct FontManagePage {
       }
     })
     .titleMode(HdsNavigationTitleMode.MINI)
+    .mode(NavigationMode.Stack)
     .hideBackButton(false)
     .bindToScrollable([this.scroller])
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])

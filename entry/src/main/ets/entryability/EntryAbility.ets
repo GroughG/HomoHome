@@ -165,6 +165,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('isLargeScreen', isLargeScreen);
     AppStorage.setOrCreate('is2in1', is2in1);
     AppStorage.setOrCreate('isWearable', isWearable);
+    AppStorage.setOrCreate('windowTitleButtonWidth', 0);
+    AppStorage.setOrCreate('windowTitleButtonHeight', 0);
     AppStorage.setOrCreate('homeSelectionVersion', 0);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     FeedbackLogService.recordOperation('SYSTEM', '应用启动 onCreate');
@@ -272,6 +274,7 @@ export default class EntryAbility extends UIAbility {
         } catch (err) {
           hilog.error(DOMAIN, 'testTag', 'setWindowBackgroundColor failed, %{public}s', (err as Error).message);
         }
+        this.applyImmersiveWindowTitle(mainWindow);
         this.publishWindowInsets(mainWindow);
         this.registerWindowSizeListener(mainWindow);
         mainWindow.on('avoidAreaChange', (data: window.AvoidAreaOptions): void => {
@@ -288,6 +291,44 @@ export default class EntryAbility extends UIAbility {
         hilog.error(DOMAIN, 'testTag', 'check auth failed, %{public}s', err.message);
         loadPage('pages/LoginPage');
       });
+  }
+
+  /**
+   * PC / 2in1 自由窗口标题栏沉浸：隐藏系统标题栏的图标与名称，只保留右上角三键热区。
+   * 页面内容延伸到原标题栏区域，标题栏通过 windowTitleButtonWidth 避让三键，避免遮挡。
+   */
+  private applyImmersiveWindowTitle(win: window.Window): void {
+    if (deviceInfo.deviceType !== '2in1') {
+      return;
+    }
+    try {
+      win.setWindowDecorHeight(56);
+    } catch (err) {
+      hilog.warn(DOMAIN, 'testTag', 'setWindowDecorHeight failed');
+    }
+    try {
+      win.setWindowDecorVisible(false);
+    } catch (err) {
+      hilog.warn(DOMAIN, 'testTag', 'setWindowDecorVisible failed');
+    }
+    this.publishTitleButtonRect(win);
+    try {
+      win.on('windowTitleButtonRectChange', (rect: window.TitleButtonRect): void => {
+        this.publishTitleButtonRect(win, rect);
+      });
+    } catch (err) {
+      hilog.warn(DOMAIN, 'testTag', 'subscribe windowTitleButtonRectChange failed');
+    }
+  }
+
+  private publishTitleButtonRect(win: window.Window, rect?: window.TitleButtonRect): void {
+    try {
+      const buttonRect = rect ?? win.getTitleButtonRect();
+      AppStorage.setOrCreate('windowTitleButtonWidth', Math.max(0, buttonRect.width));
+      AppStorage.setOrCreate('windowTitleButtonHeight', Math.max(0, buttonRect.height));
+    } catch (err) {
+      hilog.warn(DOMAIN, 'testTag', 'getTitleButtonRect failed');
+    }
   }
 
   private publishWindowInsets(win: window.Window): void {
@@ -339,6 +380,10 @@ export default class EntryAbility extends UIAbility {
     if (this.mainWindow) {
       this.mainWindow.off('windowSizeChange');
       this.mainWindow.off('avoidAreaChange');
+      try {
+        this.mainWindow.off('windowTitleButtonRectChange');
+      } catch (err) {
+      }
       this.mainWindow = null;
     }
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');

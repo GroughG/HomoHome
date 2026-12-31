@@ -22,7 +22,7 @@
  */
 
 import { HomeCard, homeCardName, homeCards, reportedKey, splitSetting, SwitchChannel, selectedChannels,
-  switchTarget } from '../utils/HomeSwitch';
+  channelKey, switchChannels, switchTarget } from '../utils/HomeSwitch';
 import {
   isSwitchCategoryDevice,
   isWirelessModeValue,
@@ -34,7 +34,7 @@ import {
 } from '../utils/SwitchMode';
 import { common } from '@kit.AbilityKit';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
-import { SymbolGlyphModifier } from '@kit.ArkUI';
+import { LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
 import {
   HdsNavigation,
   HdsNavigationTitleMode,
@@ -42,7 +42,7 @@ import {
   HdsTabsController,
   hdsMaterial
 } from '@kit.UIDesignKit';
-import { gradientBlurStyle, immersiveLightLevel } from '../utils/NavTitleBar';
+import { flatTitleBarStyle, gradientBlurStyle, immersiveLightLevel, titleBarEndPadding } from '../utils/NavTitleBar';
 import { SheetTitleBar } from '../components/SheetTitleBar';
 import { RouterStatus, routerMetrics, routerStatus } from '../utils/RouterStatus';
 import { isRouterDevice, isLightDevice, XiaomiDevice, XiaomiHome, XiaomiRoom, XiaomiScene, InfoExcludeOption, LocalScene, ALL_HOMES_ID, ALL_HOMES_NAME } from '../models/XiaomiHomeModels';
@@ -89,12 +89,13 @@ import {
 import { IconCircleButton } from '../components/IconCircleButton';
 import { HomeSections, homeSections, isAirer, isTank } from '../utils/HomeLayout';
 import { airerMotorValue, airerMotionKindFromLabel } from '../utils/AirerControl';
-import { HomeDeviceCard } from '../components/HomeDeviceCard';
+import { HomeDeviceCard, HomeCardQuickAction } from '../components/HomeDeviceCard';
 import { HomeLocalSceneCard, HomeCloudSceneCard } from '../components/HomeSceneCard';
 import { HomeCloudMessageCard, HomeDeviceAlertCard } from '../components/HomeAlertCard';
 import { AppSettingsStore } from '../storage/AppSettingsStore';
 import { wallpaperSource } from '../utils/HomeWallpaper';
 import { AppBackground } from '../components/AppBackground';
+import { HomeSideBarShell } from '../components/HomeSideBarShell';
 import {
   RoomCandidate,
   RoomChip,
@@ -137,9 +138,9 @@ const CONTENT_TOP_OFFSET: number = 137;
 const BOTTOM_BAR_HEIGHT: number = 56;
 const BOTTOM_BAR_MARGIN: number = 12;
 const INFO_CARD_HEIGHT: number = 128;
-const SIDE_BAR_WIDTH_DEFAULT: number = 96;
-const SIDE_BAR_WIDTH_MIN: number = 80;
-const SIDE_BAR_WIDTH_MAX: number = 320;
+const SIDE_BAR_WIDTH_DEFAULT: number = 240;
+const SIDE_BAR_WIDTH_MIN: number = 220;
+const SIDE_BAR_WIDTH_MAX: number = 360;
 const MAX_CONTENT_WIDTH: number = 1080;
 const ROOM_ALL_KEY: string = '__all_rooms__';
 const ROOM_ACTIVE_KEY: string = '__active_on__';
@@ -228,6 +229,7 @@ struct HomePage {
   @StorageLink('autoMultiColumn') autoMultiColumn: boolean = false;
   @StorageProp('is2in1') is2in1: boolean = false;
   @StorageProp('isWearable') isWearable: boolean = false;
+  @StorageProp('isLargeScreen') isLargeScreen: boolean = false;
   @StorageProp('currentWidthBreakpoint') @Watch('onBreakpointChange')
   widthBp: WidthBreakpoint = WidthBreakpoint.WIDTH_SM;
   @StorageProp('screenWidthVp') screenWidthVp: number = 0;
@@ -351,6 +353,9 @@ struct HomePage {
   private lastSwitchModeRefreshAt: number = 0;
   private lastSpecLoadAt: number = 0;
   private switchPlans: Map<string, WirelessSwitchPlan[]> = new Map();
+  private homeChannels: Map<string, SwitchChannel[]> = new Map();
+  private homeSpecs: Map<string, MIoTSpecInstance> = new Map();
+  private largeActionLoading: Set<string> = new Set();
   private switchModeValues: Map<string, Object> = new Map();
   private homePendingWrites: Map<string, HomeSwitchPendingState> = new Map();
   private airerPlans: Map<string, HomeAirerPlan> = new Map();
@@ -360,11 +365,19 @@ struct HomePage {
   private homeStateTimer: number = -1;
   private homePageVisible: boolean = false;
   @State quickModeVersion: number = 0;
+  @State homeGridContentWidth: number = 0;
+  @State hiddenHomeCardKeys: string[] = [];
+  @State showHideDevicesSheet: boolean = false;
+  @State largeHomeCardKeys: string[] = [];
+  @State homeEditDeviceCount: number = 0;
+  @State homeCardCapabilityVersion: number = 0;
 
   aboutToAppear(): void {
     this.homePageVisible = true;
     FeedbackLogService.setCurrentPage('首页');
     this.onBreakpointChange();
+    this.loadHiddenHomeCardKeys();
+    this.loadLargeHomeCardKeys();
     this.localRooms = RoomStore.loadRooms();
     this.loadDeviceOverrides();
     // 快捷开关：恢复上次的电源属性与状态，按钮冷启动立即可见
@@ -385,6 +398,7 @@ struct HomePage {
       if (!this.isWearable && this.allVisibleDevices.length) {
         this.refreshInfoOnEnter();
       }
+      this.autoOpenFirstDeviceForAutoSplit();
     });
     this.loadAccount();
     if (!this.isWearable) {
@@ -430,6 +444,7 @@ struct HomePage {
     this.loadLocalScenes();
     this.checkDueTimers();
     this.loadQuickSwitchStates(false);
+    this.autoOpenFirstDeviceForAutoSplit();
   }
 
   onPageHide(): void {
@@ -915,6 +930,8 @@ struct HomePage {
           await Promise.all(batch.map(async (device: XiaomiDevice): Promise<void> => {
             try {
               const spec = await xiaomiDataService.getDeviceSpecForDeviceCached(device, context);
+              this.homeSpecs.set(device.did, spec);
+              this.homeChannels.set(device.did, switchChannels(spec));
               const selected = AppSettingsStore.getStringArray(splitSetting(device.did), []);
               if (selected.length) {
                 const channels = selectedChannels(spec, selected);
@@ -944,6 +961,7 @@ struct HomePage {
             }
           }));
         }
+        this.homeCardCapabilityVersion++;
         if (propsAdded) {
           this.quickPowerVersion++;
         }
@@ -2647,6 +2665,101 @@ struct HomePage {
     return this.isWearable ? 12 : 16;
   }
 
+  /** 无侧边导航时是否启用 HdsNavigation 的左右分栏详情模式。 */
+  private autoMultiColumnSplitActive(): boolean {
+    return this.isLargeScreen && this.autoMultiColumn && !this.pcLayoutEnabled && this.screenWidthVp >= 840;
+  }
+
+  /** 自动多栏左侧首页栏宽度：给首页足够空间显示两列卡片，同时给右侧详情留出主区域。 */
+  private homeSplitNavBarWidth(): number {
+    return Math.min(520, Math.max(360, this.screenWidthVp * 0.46));
+  }
+
+  /** 自动多栏进入时若右侧还没有详情，默认打开第一台设备，避免右侧长期空白。 */
+  private autoOpenFirstDeviceForAutoSplit(): void {
+    if (!this.autoMultiColumnSplitActive() || this.pageInfos.size() > 0 || this.allVisibleDevices.length === 0) {
+      return;
+    }
+    let targetDid: string = this.allVisibleDevices[0].did;
+    for (let i = 0; i < this.allVisibleDevices.length; i++) {
+      if (this.allVisibleDevices[i].online) {
+        targetDid = this.allVisibleDevices[i].did;
+        break;
+      }
+    }
+    setTimeout(() => {
+      if (this.autoMultiColumnSplitActive() && this.pageInfos.size() === 0) {
+        this.pageInfos.pushPathByName('deviceDetail', new DeviceDetailRouteParam(targetDid));
+      }
+    }, 260);
+  }
+
+  /** 首页实际可用宽度：侧栏模式扣除侧栏，自动多栏模式按分栏后的左侧主栏计算。 */
+  private homeAvailableWidth(): number {
+    if (this.autoMultiColumnSplitActive()) {
+      return this.homeSplitNavBarWidth();
+    }
+    return this.screenWidthVp - (this.isWideScreen ? this.sideBarWidth : 0);
+  }
+
+  /** PC / Pad 宽屏首页列数；手机与手表始终为 2 列。 */
+  private homeGridColumns(): number {
+    if (!this.isLargeScreen || this.isWearable || this.screenWidthVp < 600) {
+      return 2;
+    }
+    const available: number = this.homeAvailableWidth();
+    if (available >= 980) {
+      return 4;
+    }
+    if (available >= 600) {
+      return 3;
+    }
+    return 2;
+  }
+
+  private homeContentWidth(): number {
+    if (this.homeGridContentWidth > 0) {
+      return this.homeGridContentWidth;
+    }
+    const available = this.homeAvailableWidth();
+    return this.isWideScreen ? Math.min(available, MAX_CONTENT_WIDTH) : available;
+  }
+
+  private homeGridCardWidthVp(): number {
+    const columns = this.homeGridColumns();
+    const innerWidth = Math.max(0, this.homeContentWidth() - this.contentPadding() * 2);
+    const cardWidth = (innerWidth - (columns - 1) * 12) / columns;
+    return Math.floor(Math.max(80, cardWidth) * 100) / 100;
+  }
+
+  private homeCardWidth(): number | string {
+    if (this.isLargeScreen && !this.isWearable) {
+      return this.homeGridCardWidthVp();
+    }
+    const columns: number = this.homeGridColumns();
+    if (columns === 4) {
+      return '23.5%';
+    }
+    if (columns === 3) {
+      return '32%';
+    }
+    return '48.5%';
+  }
+
+  private homeAirerWidth(): number | string {
+    if (this.isLargeScreen && !this.isWearable) {
+      return this.homeGridCardWidthVp() * 2 + 12;
+    }
+    const columns: number = this.homeGridColumns();
+    if (columns === 4) {
+      return '49%';
+    }
+    if (columns === 3) {
+      return '66%';
+    }
+    return '100%';
+  }
+
   onInfoRefreshIntervalChanged(): void {
     if (this.activeTab === 0) {
       this.startInfoRefreshTimer();
@@ -2930,6 +3043,15 @@ struct HomePage {
         .onClick(() => {
           this.openRenameSheet(card);
         })
+      if (this.canUseLargeCard(card)) {
+        MenuItem({
+          content: this.isLargeHomeCard(card) ? '切换为小卡片' : '切换为大卡片',
+          symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.square_grid_2x2'))
+        })
+          .onClick(() => {
+            this.toggleHomeCardSize(card);
+          })
+      }
       MenuItem({
         content: '设备详情',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.info_circle'))
@@ -2938,6 +3060,113 @@ struct HomePage {
           this.pageInfos.pushPathByName('deviceDetail', new DeviceDetailRouteParam(device.did));
         })
     }
+  }
+
+  @Builder
+  homeEditCapsule() {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.square_and_pencil'))
+        .fontSize(18)
+        .fontColor([HwColor.primary])
+      Text('编辑')
+        .fontFamily(this.appFontFamily('编辑'))
+        .fontWeight(FontWeight.Medium)
+        .fontSize(14)
+        .fontColor(HwColor.textPrimary)
+    }
+    .height(42)
+    .padding({ left: 16, right: 16 })
+    .borderRadius(21)
+    .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .attributeModifier(cardMaterialModifier(
+      this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
+    .onClick(() => {
+      Haptic.soft();
+      this.loadHiddenHomeCardKeys();
+      this.showHideDevicesSheet = true;
+    })
+  }
+
+  @Builder
+  hideDevicesSheet() {
+    Column({ space: 0 }) {
+      SheetTitleBar({
+        title: '隐藏设备',
+        onClose: () => {
+          this.showHideDevicesSheet = false;
+        }
+      })
+
+      Text('在当前房间首页显示或隐藏设备')
+        .fontSize(13)
+        .fontColor(HwColor.textSecondary)
+        .width('100%')
+        .padding({ left: 20, right: 20, top: 4, bottom: 10 })
+
+      Scroll() {
+        Column({ space: 8 }) {
+          if (this.editableHomeCards().length === 0) {
+            Text('当前房间暂无可编辑的设备')
+              .fontSize(14)
+              .fontColor(HwColor.textSecondary)
+              .padding({ top: 32, bottom: 32 })
+          }
+          ForEach(this.editableHomeCards(), (card: HomeCard) => {
+            Row({ space: 12 }) {
+              Column({ space: 2 }) {
+                Text(this.cardName(card))
+                  .fontFamily(this.appFontFamily(this.cardName(card)))
+                  .fontWeight(this.appFontWeight())
+                  .fontSize(15)
+                  .fontColor(HwColor.textPrimary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                Text(this.cardLocation(card))
+                  .fontSize(11)
+                  .fontColor(HwColor.textSecondary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              Toggle({ type: ToggleType.Switch, isOn: !this.isHomeCardHidden(card) })
+                .width(50)
+                .height(28)
+                .selectedColor(HwColor.primary)
+                .onChange((visible: boolean) => {
+                  if (this.isHomeCardHidden(card) === visible) {
+                    this.setHomeCardHidden(card.key, !visible);
+                  }
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .borderRadius(HwRadius.large)
+            .backgroundColor(this.isDarkMode ? '#26FFFFFF' : '#B8FFFFFF')
+            .alignItems(VerticalAlign.Center)
+          }, (card: HomeCard) => `home_hide_${card.key}`)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 16 })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          this.trackSheetBodyHeight(newArea);
+        })
+      }
+      .width('100%')
+      .height(this.sheetScrollHeight(560))
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .linearGradient(sheetSurfaceGradient(this.isDarkMode))
   }
 
   @Builder
@@ -3274,6 +3503,7 @@ struct HomePage {
     for (const device of this.devices) {
       if (this.offlineOnly && device.online) continue;
       for (const card of this.cardsFor(device)) {
+        if (this.isHomeCardHidden(card)) continue;
         if (selectedChip !== null && selectedChip.cardKeys.indexOf(card.key) < 0) continue;
         if (this.selectedRoomKey === ROOM_ACTIVE_KEY && (!device.online || !this.quickPowerStates[card.key])) continue;
         if (!keyword || this.cardName(card).toLowerCase().includes(keyword) ||
@@ -3287,10 +3517,272 @@ struct HomePage {
     const featureInRoom = this.homeLayout === 'rooms' && this.tankLargeCard && next.some(card => isTank(card.device));
     this.sections = homeSections(next, this.tankLargeCard,
       (this.homeLayout === 'scenes' || featureInRoom) && !this.offlineOnly && !keyword);
+    const editableCount = this.editableHomeCards().length;
+    if (editableCount !== this.homeEditDeviceCount) {
+      this.homeEditDeviceCount = editableCount;
+    }
+    this.ensureLargeCardQuickActions();
   }
 
   private cardName(card: HomeCard): string {
     return homeCardName(card, this.nameOverrides);
+  }
+
+  private hiddenHomeCardsKey(): string {
+    return 'homeHiddenCards.' + this.selectedRoomKey;
+  }
+
+  private loadHiddenHomeCardKeys(): void {
+    this.hiddenHomeCardKeys = AppSettingsStore.getStringArray(this.hiddenHomeCardsKey(), []);
+  }
+
+  private isHomeCardHidden(card: HomeCard): boolean {
+    return this.hiddenHomeCardKeys.indexOf(card.key) >= 0;
+  }
+
+  private editableHomeCards(): HomeCard[] {
+    const result: HomeCard[] = [];
+    let selectedChip: RoomChip | null = null;
+    if (this.selectedRoomKey !== ROOM_ALL_KEY && this.selectedRoomKey !== ROOM_ACTIVE_KEY) {
+      selectedChip = this.findChip(this.selectedRoomKey);
+    }
+    for (let i = 0; i < this.allVisibleDevices.length; i++) {
+      const device = this.allVisibleDevices[i];
+      for (const card of this.cardsFor(device)) {
+        if (selectedChip !== null && selectedChip.cardKeys.indexOf(card.key) < 0) continue;
+        if (this.selectedRoomKey === ROOM_ACTIVE_KEY &&
+          (!device.online || !this.quickPowerStates[card.key])) continue;
+        result.push(card);
+      }
+    }
+    return result;
+  }
+
+  private setHomeCardHidden(cardKey: string, hidden: boolean): void {
+    let next = this.hiddenHomeCardKeys.filter((key: string): boolean => key !== cardKey);
+    if (hidden) {
+      next = next.concat([cardKey]);
+    }
+    this.hiddenHomeCardKeys = next;
+    AppSettingsStore.setStringArray(this.hiddenHomeCardsKey(), next);
+    this.updateFilteredDevices();
+  }
+
+  private loadLargeHomeCardKeys(): void {
+    this.largeHomeCardKeys = AppSettingsStore.getStringArray('homeLargeCards.v1', []);
+  }
+
+  private homeIsAirConditioner(device: XiaomiDevice): boolean {
+    const text = `${device.model} ${device.name} ${device.urn}`.toLowerCase();
+    return text.includes('aircondition') || text.includes('air-conditioner') ||
+      text.includes('air conditioner') || text.includes('空调');
+  }
+
+  private canUseLargeCard(card: HomeCard): boolean {
+    if (this.homeCardCapabilityVersion < 0) return false;
+    if (card.channel !== undefined || card.key.endsWith('#pending')) return false;
+    if (AppSettingsStore.getStringArray(splitSetting(card.device.did), []).length > 0) return false;
+    if (isAirer(card.device) || this.homeIsAirConditioner(card.device)) return true;
+    const spec = this.homeSpecs.get(card.device.did);
+    if (spec !== undefined && (spec.name === 'air-conditioner' || spec.name === 'airconditioner')) {
+      return true;
+    }
+    if ((this.homeChannels.get(card.device.did) ?? []).length >= 2) return true;
+    if (!isSwitchCategoryDevice(card.device.urn, card.device.model, card.device.name)) return false;
+    const text = `${card.device.name} ${card.device.model}`.toLowerCase();
+    return text.includes('双键') || text.includes('两键') || text.includes('二键') ||
+      text.includes('三键') || text.includes('四键') || text.includes('五键') ||
+      text.includes('多键') || text.includes('2key') || text.includes('3key') ||
+      text.includes('4key') || text.includes('2键') || text.includes('3键') || text.includes('4键') ||
+      text.includes('二位') || text.includes('三位') || text.includes('四位') ||
+      text.includes('2位') || text.includes('3位') || text.includes('4位') ||
+      text.includes('二开') || text.includes('三开') || text.includes('四开') ||
+      text.includes('2开') || text.includes('3开') || text.includes('4开') ||
+      text.includes('中控') || text.includes('中控屏') || text.includes('智能面板') ||
+      text.includes('面板');
+  }
+
+  private isLargeHomeCard(card: HomeCard): boolean {
+    return this.canUseLargeCard(card) && this.largeHomeCardKeys.indexOf(card.key) >= 0;
+  }
+
+  private toggleHomeCardSize(card: HomeCard): void {
+    if (!this.canUseLargeCard(card)) return;
+    let next = this.largeHomeCardKeys.filter((key: string): boolean => key !== card.key);
+    if (!this.isLargeHomeCard(card)) {
+      next = next.concat([card.key]);
+    }
+    this.largeHomeCardKeys = next;
+    AppSettingsStore.setStringArray('homeLargeCards.v1', next);
+    this.updateFilteredDevices();
+  }
+
+  private largeCardActions(card: HomeCard): HomeCardQuickAction[] {
+    if (isAirer(card.device)) return [];
+    if (this.homeIsAirConditioner(card.device)) {
+      return [
+        { key: 'power', label: '开关', icon: $r('sys.symbol.power'), active: this.quickPowerStates[card.key] === true },
+        { key: 'temp_down', label: '温度-', icon: $r('sys.symbol.minus'), active: false },
+        { key: 'temp_up', label: '温度+', icon: $r('sys.symbol.plus'), active: false }
+      ];
+    }
+    const actions: HomeCardQuickAction[] = [];
+    const channels = (this.homeChannels.get(card.device.did) ?? []).slice(0, 3);
+    for (let i = 0; i < channels.length; i++) {
+      const channel = channels[i];
+      actions.push({
+        key: `channel:${channel.id}`,
+        label: channel.label,
+        icon: $r('sys.symbol.power'),
+        active: this.quickPowerStates[channelKey(card.device.did, channel.id)] === true
+      });
+    }
+    return actions;
+  }
+
+  private async ensureHomeSpec(device: XiaomiDevice): Promise<MIoTSpecInstance | null> {
+    const cached = this.homeSpecs.get(device.did);
+    if (cached !== undefined) return cached;
+    try {
+      const spec = await xiaomiDataService.getDeviceSpecForDeviceCached(
+        device, this.getUIContext().getHostContext() as common.UIAbilityContext);
+      this.homeSpecs.set(device.did, spec);
+      this.homeChannels.set(device.did, switchChannels(spec));
+      this.homeCardCapabilityVersion++;
+      return spec;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  private ensureLargeCardQuickActions(): void {
+    for (let i = 0; i < this.devices.length; i++) {
+      const device = this.devices[i];
+      if (this.largeActionLoading.has(device.did)) continue;
+      if (!isSwitchCategoryDevice(device.urn, device.model, device.name)) continue;
+      const card = this.cardsFor(device).find((item: HomeCard): boolean => item.channel === undefined);
+      if (card === undefined || !this.isLargeHomeCard(card)) continue;
+      if ((this.homeChannels.get(device.did) ?? []).length >= 2) continue;
+      this.largeActionLoading.add(device.did);
+      this.ensureHomeSpec(device).then((): void => {
+        this.largeActionLoading.delete(device.did);
+        this.homeCardCapabilityVersion++;
+      });
+    }
+  }
+
+  private findHomeTemperatureControl(spec: MIoTSpecInstance): PropertyControlDescriptor | null {
+    const names = resolveServiceDisplayNames(spec.services);
+    let best: PropertyControlDescriptor | null = null;
+    let bestScore = -1;
+    for (const service of spec.services) {
+      const controls = buildServiceControls(service, names);
+      for (const control of controls) {
+        if (!control.writable) continue;
+        const label = control.label.toLowerCase();
+        const unit = control.unit.toLowerCase();
+        const isTemp = control.type === CapabilityControlType.TEMPERATURE ||
+          ((label.includes('温度') || label.includes('temp')) && !label.includes('色温') &&
+            !unit.includes('kelvin') && unit !== 'k');
+        if (!isTemp) continue;
+        let score = 0;
+        if (label.includes('设定') || label.includes('目标') || label.includes('target')) score += 20;
+        if (label.includes('当前') || label.includes('环境')) score -= 20;
+        if (score > bestScore) {
+          best = control;
+          bestScore = score;
+        }
+      }
+    }
+    return best;
+  }
+
+  private findHomeBrightnessControl(spec: MIoTSpecInstance): PropertyControlDescriptor | null {
+    const names = resolveServiceDisplayNames(spec.services);
+    let best: PropertyControlDescriptor | null = null;
+    let bestScore = -1;
+    for (const service of spec.services) {
+      const controls = buildServiceControls(service, names);
+      for (const control of controls) {
+        if (!control.writable) continue;
+        const label = control.label.toLowerCase();
+        if (!label.includes('亮度') && !label.includes('brightness')) continue;
+        let score = control.type === CapabilityControlType.SLIDER ? 10 : 0;
+        if (label === '亮度' || label.includes('brightness')) score += 5;
+        if (score > bestScore) {
+          best = control;
+          bestScore = score;
+        }
+      }
+    }
+    return best;
+  }
+
+  private async adjustHomeLightBrightness(device: XiaomiDevice, delta: number): Promise<void> {
+    if (!device.online) return;
+    try {
+      const spec = await this.ensureHomeSpec(device);
+      if (spec === null) return;
+      const control = this.findHomeBrightnessControl(spec);
+      if (control === null) return;
+      const controller = await xiaomiDataService.getDeviceController(device);
+      const current = await controller.getProperty(device.did, control.siid, control.piid);
+      const value = Number(current);
+      if (!Number.isFinite(value)) return;
+      const step = Math.max(control.step > 0 ? control.step : 1, 5);
+      const next = Math.max(control.min, Math.min(control.max, value + delta * step));
+      await controller.setProperty(device.did, control.siid, control.piid, next);
+    } catch (_err) {
+    }
+  }
+
+  private async adjustHomeAcTemperature(device: XiaomiDevice, delta: number): Promise<void> {
+    if (!device.online) return;
+    try {
+      const spec = await this.ensureHomeSpec(device);
+      if (spec === null) return;
+      const control = this.findHomeTemperatureControl(spec);
+      if (control === null) return;
+      const controller = await xiaomiDataService.getDeviceController(device);
+      const current = await controller.getProperty(device.did, control.siid, control.piid);
+      const value = Number(current);
+      if (!Number.isFinite(value)) return;
+      const step = control.step > 0 ? control.step : 1;
+      const next = Math.max(control.min, Math.min(control.max, value + delta * step));
+      await controller.setProperty(device.did, control.siid, control.piid, next);
+    } catch (_err) {
+    }
+  }
+
+  private async toggleHomeChannelAction(device: XiaomiDevice, channel: SwitchChannel): Promise<void> {
+    if (!device.online) return;
+    const key = channelKey(device.did, channel.id);
+    const next = this.quickPowerStates[key] !== true;
+    try {
+      const controller = await xiaomiDataService.getDeviceController(device);
+      await controller.setReadableSwitch(device.did, channel.siid, channel.piid, next);
+      this.updateQuickState(key, next, device.did, true);
+    } catch (_err) {
+    }
+  }
+
+  private handleLargeCardAction(card: HomeCard, key: string): void {
+    if (key === 'power') {
+      this.toggleQuickSwitch(card);
+      return;
+    }
+    if (key === 'temp_down' || key === 'temp_up') {
+      this.adjustHomeAcTemperature(card.device, key === 'temp_up' ? 1 : -1);
+      return;
+    }
+    if (key.startsWith('channel:')) {
+      const id = key.substring('channel:'.length);
+      const channel = (this.homeChannels.get(card.device.did) ?? []).find((item: SwitchChannel): boolean =>
+        item.id === id);
+      if (channel !== undefined) {
+        this.toggleHomeChannelAction(card.device, channel);
+      }
+    }
   }
 
   private selectRoom(key: string, offline: boolean = false): void {
@@ -3298,6 +3790,8 @@ struct HomePage {
     this.offlineOnly = offline;
     this.offlineExpanded = false;
     this.selectedRoomKey = key;
+    this.loadHiddenHomeCardKeys();
+    this.showHideDevicesSheet = false;
     FeedbackLogService.recordOperation('UI', `切换房间 ${key}`);
     this.updateFilteredDevices();
     if (key === ROOM_ALL_KEY) {
@@ -3376,22 +3870,22 @@ struct HomePage {
   tabIcon(index: number) {
     if (index === 0) {
       SymbolGlyph(this.activeTab === 0 ? $r('sys.symbol.house_fill') : $r('sys.symbol.house'))
-        .fontSize(24)
+        .fontSize(this.isWideScreen ? 26 : 24)
         .fontColor([this.tabTint(index) ?? (this.activeTab === 0 ? HwColor.primary : this.textSecondaryColor())])
     } else if (index === 1 && this.isWearable) {
       SymbolGlyph((this.activeTab === 1 || this.activeTab === 3)
         ? $r('sys.symbol.person_fill') : $r('sys.symbol.person'))
-        .fontSize(24)
+        .fontSize(this.isWideScreen ? 26 : 24)
         .fontColor([this.tabTint(index) ??
           ((this.activeTab === 1 || this.activeTab === 3) ? HwColor.primary : this.textSecondaryColor())])
     } else if (index === 1) {
       SymbolGlyph(this.activeTab === 1 ? $r('sys.symbol.lightbulb_fill') : $r('sys.symbol.lightbulb'))
-        .fontSize(24)
+        .fontSize(this.isWideScreen ? 26 : 24)
         .fontColor([this.tabTint(index) ?? (this.activeTab === 1 ? HwColor.primary : this.textSecondaryColor())])
     } else if (index === 2) {
       Stack({ alignContent: Alignment.TopEnd }) {
         SymbolGlyph(this.activeTab === 2 ? $r('sys.symbol.bell_fill') : $r('sys.symbol.bell'))
-          .fontSize(24)
+          .fontSize(this.isWideScreen ? 26 : 24)
           .fontColor([this.tabTint(index) ?? (this.activeTab === 2 ? HwColor.primary : this.textSecondaryColor())])
         if (this.cloudMessages.length > 0 && this.activeTab !== 2) {
           Circle()
@@ -3403,26 +3897,56 @@ struct HomePage {
       }
     } else {
       SymbolGlyph(this.activeTab === 3 ? $r('sys.symbol.person_fill') : $r('sys.symbol.person'))
-        .fontSize(24)
+        .fontSize(this.isWideScreen ? 26 : 24)
         .fontColor([this.tabTint(index) ?? (this.activeTab === 3 ? HwColor.primary : this.textSecondaryColor())])
     }
   }
 
   @Builder
   tabItem(index: number) {
-    Column({ space: 4 }) {
-      this.tabIcon(index)
-      Text(this.tabLabel(index))
-        .fontFamily(this.appFontFamily(this.tabLabel(index)))
-        .fontWeight(this.appFontWeight())
-        .fontSize(12)
-        .fontColor(this.tabTint(index) ?? (this.activeTab === index ? HwColor.primary : this.textSecondaryColor()))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    if (this.isWideScreen) {
+      Column() {
+        Row({ space: 12 }) {
+          this.tabIcon(index)
+          Text(this.tabLabel(index))
+            .fontFamily(this.appFontFamily(this.tabLabel(index)))
+            .fontWeight(this.activeTab === index ? FontWeight.Medium : this.appFontWeight())
+            .fontSize(15)
+            .fontColor(this.activeTab === index ? HwColor.primary : this.textSecondaryColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+        .height(44)
+        .padding({ left: 14, right: 12 })
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.activeTab === index ? HwColor.accentFill : Color.Transparent)
+        .borderRadius(14)
+        .onClick(() => {
+          if (this.activeTab !== index) {
+            this.tabsController.changeIndex(index);
+          }
+        })
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+      .justifyContent(FlexAlign.Center)
+    } else {
+      Column({ space: 4 }) {
+        this.tabIcon(index)
+        Text(this.tabLabel(index))
+          .fontFamily(this.appFontFamily(this.tabLabel(index)))
+          .fontWeight(this.appFontWeight())
+          .fontSize(12)
+          .fontColor(this.tabTint(index) ?? (this.activeTab === index ? HwColor.primary : this.textSecondaryColor()))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .height(this.isWideScreen ? 64 : 56)
+      .justifyContent(FlexAlign.Center)
     }
-    .width('100%')
-    .height(this.isWideScreen ? 64 : 56)
-    .justifyContent(FlexAlign.Center)
   }
 
   /** 底部 Tab 官方系统 Symbol 图标（普通态/选中态） */
@@ -4377,7 +4901,7 @@ struct HomePage {
   }
 
   @Builder
-  deviceGridCard(device: XiaomiDevice, card: HomeCard, appearance: string) {
+  deviceGridCard(device: XiaomiDevice, card: HomeCard, appearance: string, largeCard: boolean = false) {
     Column() {
       HomeDeviceCard({
         appearance: appearance,
@@ -4390,7 +4914,8 @@ struct HomePage {
         fallbackIcon: this.deviceFallbackIcon(device),
         online: device.online,
         isFavorite: this.isFavoriteDevice(device.did),
-        hasQuickSwitch: this.quickPowerVersion >= 0 && this.hasQuickSwitch(card),
+        hasQuickSwitch: this.quickPowerVersion >= 0 && this.hasQuickSwitch(card) &&
+          (!this.canUseLargeCard(card) || (largeCard && this.isLargeHomeCard(card))),
         routerReading: device.online ? this.routerReadings[device.did] : undefined,
         isPowerKnown: this.quickPowerVersion >= 0 && this.quickPowerStates[card.key] !== undefined && this.confirmedPower.has(card.key),
         isPowerOn: this.quickPowerStates[card.key] === true,
@@ -4401,6 +4926,9 @@ struct HomePage {
         isDarkMode: this.isDarkMode,
         glassCardEnabled: this.glassCardEnabled,
         immersiveLightEnabled: this.immersiveLightEnabled,
+        largeCard: largeCard && this.canUseLargeCard(card) && !isAirer(device),
+        largeActions: largeCard && this.canUseLargeCard(card) && !isAirer(device)
+          ? this.largeCardActions(card) : [],
         leftHandMode: this.smartHoldingEnabled && this.holdingHandSide === 'left',
         nameFontFamily: this.appFontFamily(this.cardName(card)),
         textPrimaryColor: this.homeLayout === 'scenes' && this.isDarkMode ? '#F6F9FF' : this.textPrimaryColor(),
@@ -4415,6 +4943,9 @@ struct HomePage {
         },
         onAirerCommand: (kind: string) => {
           this.controlHomeAirer(device, kind);
+        },
+        onLargeAction: (key: string) => {
+          this.handleLargeCardAction(card, key);
         }
       })
     }
@@ -4615,6 +5146,17 @@ struct HomePage {
         .width('100%')
       }
 
+      if (this.homeEditDeviceCount > 0) {
+        Row() {
+          this.homeEditCapsule()
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .margin({ top: 2, bottom: 2 })
+        .bindSheet(this.showHideDevicesSheet, this.hideDevicesSheet(),
+          immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showHideDevicesSheet = false; }))
+      }
+
       Blank()
         .height(this.isWideScreen ? 24 : BOTTOM_BAR_HEIGHT + BOTTOM_BAR_MARGIN + this.navigationBarHeight + 24)
     }
@@ -4624,6 +5166,14 @@ struct HomePage {
     })
     .padding({ left: this.homeLayout === 'classic' ? this.contentPadding() : 14,
       right: this.homeLayout === 'classic' ? this.contentPadding() : 14 })
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const rawWidth = newArea.width;
+      const widthValue = typeof rawWidth === 'number' ? rawWidth : Number.parseFloat(String(rawWidth));
+      if (Number.isFinite(widthValue) && widthValue > 0 &&
+        Math.abs(this.homeGridContentWidth - widthValue) > 0.5) {
+        this.homeGridContentWidth = widthValue;
+      }
+    })
     .bindSheet(this.showRenameSheet, this.renameDeviceSheet(),
       immersiveSheetOptions(SheetSize.FIT_CONTENT, () => { this.showRenameSheet = false; }))
   }
@@ -4681,21 +5231,24 @@ struct HomePage {
   homeDeviceGrid() {
     Flex({
       wrap: FlexWrap.Wrap,
-      justifyContent: FlexAlign.SpaceBetween,
+      justifyContent: this.isLargeScreen && !this.isWearable ? FlexAlign.Start : FlexAlign.SpaceBetween,
+      space: this.isLargeScreen && !this.isWearable
+        ? { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(0) }
+        : undefined,
       alignItems: ItemAlign.Start
     }) {
       ForEach(this.classicGridCards(), (card: HomeCard) => {
-        if (isAirer(card.device)) {
+        if (this.isLargeHomeCard(card)) {
           Column() {
-            this.deviceGridCard(card.device, card, 'airer')
+            this.deviceGridCard(card.device, card, isAirer(card.device) ? 'airer' : 'classic', true)
           }
-          .width('100%')
+          .width(this.homeAirerWidth())
           .margin({ bottom: 12 })
         } else {
           Column() {
             this.deviceGridCard(card.device, card, 'classic')
           }
-          .width('48.5%')
+          .width(this.homeCardWidth())
           .margin({ bottom: 12 })
         }
       }, (card: HomeCard) => this.cardIdentity(card))
@@ -4721,26 +5274,28 @@ struct HomePage {
       });
     }
     const result: HomeCard[] = [];
+    const gridColumns: number = this.homeGridColumns();
     let columns = 0;
     for (let i = 0; i < source.length; i++) {
       const card = source[i];
-      if (isAirer(card.device)) {
-        if (columns === 1) {
+      if (this.isLargeHomeCard(card)) {
+        while (columns === gridColumns - 1) {
           let fillerIndex = i + 1;
-          while (fillerIndex < source.length && isAirer(source[fillerIndex].device)) {
+          while (fillerIndex < source.length && this.isLargeHomeCard(source[fillerIndex])) {
             fillerIndex++;
           }
-          if (fillerIndex < source.length) {
-            result.push(source[fillerIndex]);
-            source.splice(fillerIndex, 1);
-            columns = 0;
+          if (fillerIndex >= source.length) {
+            break;
           }
+          result.push(source[fillerIndex]);
+          source.splice(fillerIndex, 1);
+          columns = (columns + 1) % gridColumns;
         }
         result.push(card);
-        columns = 0;
+        columns = (columns + 2) % gridColumns;
       } else {
         result.push(card);
-        columns = (columns + 1) % 2;
+        columns = (columns + 1) % gridColumns;
       }
     }
     return result;
@@ -6283,55 +6838,72 @@ struct HomePage {
   }
 
   @Builder
+  wideContentPanel() {
+    HdsTabs({
+      controller: this.tabsController,
+      index: this.activeTab
+    }) {
+      TabContent() { this.homePane() }
+      TabContent() { this.smartPane() }
+      TabContent() { this.alertPane() }
+      TabContent() { this.minePane() }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ top: this.tabHeaderHeight() })
+    .barPosition(BarPosition.Start)
+    .vertical(false)
+    .barHeight(0)
+    .barOverlap(false)
+    .scrollable(false)
+    .animationDuration(this.homeSmoothSwitch ? 300 : 0)
+    .onSelected((index: number) => {
+      this.onTabSelected(index);
+    })
+  }
+
+  @Builder
+  homeTitleBrand() {
+    Row({ space: 12 }) {
+      Image($r('app.media.mijia_icon'))
+        .width(24)
+        .height(24)
+        .objectFit(ImageFit.Cover)
+        .borderRadius(7)
+        .clip(true)
+      Text('HomoHome')
+        .fontFamily(this.appFontFamily('HomoHome'))
+        .fontWeight(FontWeight.Medium)
+        .fontSize(16)
+        .fontColor(this.isDarkMode ? '#F4F8FF' : '#101828')
+        .maxLines(1)
+    }
+    .width('100%')
+    .height(56)
+    .padding({ left: 25, right: 12 })
+    .alignItems(VerticalAlign.Center)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
   tabContent() {
     if (this.isWideScreen) {
-      HdsTabs({
-        controller: this.tabsController,
-        index: this.activeTab
-      }) {
-        TabContent() { this.homePane() }.tabBar(this.tabItem(0))
-        TabContent() { this.smartPane() }.tabBar(this.tabItem(1))
-        TabContent() { this.alertPane() }.tabBar(this.tabItem(2))
-        TabContent() { this.minePane() }.tabBar(this.tabItem(3))
-      }
-      .width('100%')
-      .height('100%')
-      .padding({ top: this.tabHeaderHeight() })
-      .barPosition(BarPosition.Start)
-      .vertical(true)
-      .barWidth(this.sideBarWidth)
-      .barHeight('100%')
-      .barOverlap(false)
-      .scrollable(false)
-      .animationDuration(this.homeSmoothSwitch ? 300 : 0)
-      .onSelected((index: number) => {
-        this.onTabSelected(index);
+      HomeSideBarShell({
+        sideBarWidth: this.sideBarWidth,
+        selectedIndex: this.activeTab,
+        unreadCount: this.cloudMessages.length,
+        topInset: this.statusBarHeight,
+        pageTitle: this.pageTitle(),
+        isDarkMode: this.isDarkMode,
+        enableBoundaryMask: !this.hasCustomBackground(),
+        boundaryMaskColor: this.isDarkMode ? HwColor.backgroundDark : HwColor.background,
+        onSelectedIndexChange: (index: number): void => {
+          this.tabsController.changeIndex(index);
+        },
+        contentBuilder: (): void => {
+          this.wideContentPanel()
+        }
       })
-
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width(1)
-          .height('100%')
-          .backgroundColor('#14000000')
-      }
-      .width(12)
-      .height('100%')
-      .position({ x: this.sideBarWidth - 6, y: this.tabHeaderHeight() })
-      .backgroundColor(this.dragHovered ? '#0A000000' : Color.Transparent)
-      .onHover((isHover: boolean) => {
-        this.dragHovered = isHover;
-      })
-      .gesture(
-        PanGesture({ fingers: 1, direction: PanDirection.Horizontal })
-          .onActionStart(() => {
-            this.dragStartWidth = this.sideBarWidth;
-          })
-          .onActionUpdate((event: GestureEvent) => {
-            const maxWidth: number = Math.min(this.screenWidthVp * 0.4, SIDE_BAR_WIDTH_MAX);
-            this.sideBarWidth = Math.max(SIDE_BAR_WIDTH_MIN,
-              Math.min(this.dragStartWidth + event.offsetX, maxWidth));
-          })
-      )
     } else if (this.isWearable) {
       this.wearableContent()
     } else if (this.homeLayout !== 'classic') {
@@ -6411,18 +6983,23 @@ struct HomePage {
       ? { statusBarContentColor: '#FFFFFF' } : undefined,
       (this.homeLayout !== 'classic' || this.homeWallpapers['classic']) && this.activeTab === 0 && !this.isWideScreen
         ? { statusBarContentColor: '#FFFFFF' } : undefined)
-    .mode(this.autoMultiColumn && !this.pcLayoutEnabled && this.screenWidthVp >= 840
-      ? NavigationMode.Auto : NavigationMode.Stack)
+    .navBarWidth(this.autoMultiColumnSplitActive() ? this.homeSplitNavBarWidth() : 360)
+    .navBarWidthRange({ minWidth: 320, maxWidth: 620 })
+    .mode(this.autoMultiColumnSplitActive() ? NavigationMode.Auto : NavigationMode.Stack)
     .titleBar({
+      padding: this.autoMultiColumnSplitActive() ? undefined : titleBarEndPadding(),
       avoidLayoutSafeArea: true,
-      style: gradientBlurStyle(this.isDarkMode),
+      style: this.isWideScreen ? flatTitleBarStyle(this.isDarkMode) : gradientBlurStyle(this.isDarkMode),
       content: {
-        title: {
+        title: this.isWideScreen ? undefined : {
           mainTitle: this.pageTitle(),
           subTitle: this.activeTab === 1 && this.selectedHomeName.length > 0
             ? this.selectedHomeName
             : undefined
         },
+        stackBuilder: this.isWideScreen ? (): void => {
+          this.homeTitleBrand()
+        } : undefined,
         menu: this.activeTab === 0 ? {
           value: [
             {

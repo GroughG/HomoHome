@@ -21,7 +21,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { HdsNavDestination, IconStyleMode } from '@kit.UIDesignKit';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -185,6 +185,7 @@ export struct AboutDevicePage {
     .hideBackButton(false)
     .hideToolBar(true, true)
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {

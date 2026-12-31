@@ -22,7 +22,8 @@
  */
 
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
+import { LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -101,6 +102,15 @@ struct SettingsPage {
   onBreakpointChange(): void {
     this.isWideScreen = this.widthBp === WidthBreakpoint.WIDTH_LG ||
       this.widthBp === WidthBreakpoint.WIDTH_XL;
+  }
+
+  /** 仅平板与 PC 的宽窗口使用两列设置；手机始终单列。 */
+  private useTwoColumnSettings(): boolean {
+    return this.isLargeScreen && this.screenWidthVp >= 840;
+  }
+
+  private settingCardWidth(): string {
+    return this.useTwoColumnSettings() ? '48.5%' : '100%';
   }
 
   clearAllSettings(): void {
@@ -274,7 +284,12 @@ struct SettingsPage {
         Scroll(this.scroller) {
           Column({ space: 0 }) {
             Blank().height(56 + this.statusBarHeight)
-            Column({ space: 12 }) {
+            Flex({
+              wrap: FlexWrap.Wrap,
+              justifyContent: FlexAlign.Start,
+              alignItems: ItemAlign.Start,
+              space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(12) }
+            }) {
               if (this.clearMessage.length > 0) {
                 Text(this.clearMessage)
                   .fontFamily(this.appFontFamily(this.clearMessage))
@@ -305,7 +320,7 @@ struct SettingsPage {
                   .fontSize(16)
                   .fontColor([MijiaOverviewCardText])
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -343,7 +358,7 @@ struct SettingsPage {
                     this.updateBoolean('hideOfflineDevices', isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -379,7 +394,7 @@ struct SettingsPage {
                     holdingHandService.setEnabled(isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -419,7 +434,7 @@ struct SettingsPage {
                     }
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -453,7 +468,7 @@ struct SettingsPage {
                     this.updateBoolean('preferLanControl', isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -487,7 +502,7 @@ struct SettingsPage {
                     this.updateBoolean('showOverviewCards', isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -521,7 +536,7 @@ struct SettingsPage {
                     this.updateBoolean('sortDevicesByRoom', isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -555,7 +570,7 @@ struct SettingsPage {
                     this.updateBoolean('temperatureFahrenheit', isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -589,7 +604,7 @@ struct SettingsPage {
                     this.updateBoolean('temperatureShowUnit', isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -623,7 +638,7 @@ struct SettingsPage {
                     this.updateBoolean('infoShowMoreContent', isOn);
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -663,7 +678,7 @@ struct SettingsPage {
                     this.cycleRefreshInterval();
                   })
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -693,7 +708,7 @@ struct SettingsPage {
                 .layoutWeight(1)
                 SymbolGlyph($r('sys.symbol.picture')).fontSize(22).fontColor([HwColor.primary])
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -728,7 +743,7 @@ struct SettingsPage {
                   .fontSize(16)
                   .fontColor([MijiaOverviewCardText])
               }
-              .width('100%')
+              .width(this.settingCardWidth())
               .padding(HwSpace.lg)
               .borderRadius(HwRadius.card)
               .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
@@ -767,8 +782,8 @@ struct SettingsPage {
                       this.setAutoMultiColumn(isOn);
                     })
                 }
-                .width('100%')
-                .padding(HwSpace.lg)
+              .width(this.settingCardWidth())
+              .padding(HwSpace.lg)
                 .borderRadius(HwRadius.card)
                 .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
               .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
@@ -808,8 +823,8 @@ struct SettingsPage {
                       }
                     })
                 }
-                .width('100%')
-                .padding(HwSpace.lg)
+              .width(this.settingCardWidth())
+              .padding(HwSpace.lg)
                 .borderRadius(HwRadius.card)
                 .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
               .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
@@ -823,7 +838,7 @@ struct SettingsPage {
             }
             .width('100%')
             .constraintSize({
-              maxWidth: this.isWideScreen ? 1080 : '100%'
+              maxWidth: 1080
             })
             .padding({ left: HwSpace.lg, right: HwSpace.lg, top: HwSpace.lg, bottom: HwSpace.xl })
           }
@@ -848,6 +863,7 @@ struct SettingsPage {
     })
     }
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {
@@ -864,6 +880,7 @@ struct SettingsPage {
       }
     })
     .titleMode(HdsNavigationTitleMode.MINI)
+    .mode(NavigationMode.Stack)
     .hideBackButton(false)
     .bindToScrollable([this.scroller])
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])

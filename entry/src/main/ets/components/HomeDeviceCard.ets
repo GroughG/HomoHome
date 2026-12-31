@@ -19,6 +19,13 @@ import {
   deviceCardBackground
 } from '../utils/SystemMaterial';
 
+export interface HomeCardQuickAction {
+  key: string;
+  label: string;
+  icon: Resource;
+  active: boolean;
+}
+
 @Component
 export struct HomeDeviceCard {
   @Prop appearance: string = 'classic';
@@ -43,6 +50,8 @@ export struct HomeDeviceCard {
   @Prop glassCardEnabled: boolean = true;
   @Prop immersiveLightEnabled: boolean = true;
   @Prop leftHandMode: boolean = false;
+  @Prop largeCard: boolean = false;
+  @Prop largeActions: HomeCardQuickAction[] = [];
   @Prop nameFontFamily: string = '';
   @Prop textPrimaryColor: ResourceColor = HwColor.textPrimary;
   @Prop textSecondaryColor: ResourceColor = HwColor.textSecondary;
@@ -50,6 +59,7 @@ export struct HomeDeviceCard {
   onOpen: () => void = () => {};
   onToggle: () => void = () => {};
   onAirerCommand: (kind: string) => void = (): void => {};
+  onLargeAction: (key: string) => void = (): void => {};
 
   onIconUrlChange(): void {
     this.iconLoadFailed = false;
@@ -94,11 +104,115 @@ export struct HomeDeviceCard {
       this.tankCard()
     } else if (this.appearance === 'airer') {
       this.airerCard()
+    } else if (this.largeCard) {
+      this.largeCardView()
     } else if (this.appearance === 'rooms' || this.appearance === 'scenes') {
       this.deviceRow()
     } else {
       this.classicCard()
     }
+  }
+
+  @Builder
+  largeActionButton(action: HomeCardQuickAction) {
+    Button({ type: ButtonType.Capsule, stateEffect: true }) {
+      Row({ space: 6 }) {
+        SymbolGlyph(action.icon)
+          .fontSize(18)
+          .fontColor([action.active ? Color.White : HwColor.textSecondary])
+        Text(action.label)
+          .fontFamily(this.nameFontFamily)
+          .fontWeight(FontWeight.Medium)
+          .fontSize(14)
+          .fontColor(action.active ? Color.White : this.textPrimaryColor)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .justifyContent(FlexAlign.Center)
+    }
+    .layoutWeight(1)
+    .height(44)
+    .padding(0)
+    .backgroundColor(action.active ? HwColor.primary :
+      (this.isDarkMode ? '#2C3A48' : '#EAF0F5'))
+    .enabled(this.online)
+    .onClick(() => {
+      this.onLargeAction(action.key);
+    })
+  }
+
+  @Builder
+  largeCardView() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        this.deviceIconBlock()
+        Column({ space: 4 }) {
+          Text(this.displayName)
+            .fontFamily(this.nameFontFamily)
+            .fontWeight(FontWeight.Medium)
+            .fontSize(15)
+            .fontColor(this.online ? this.textPrimaryColor : this.textSecondaryColor)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          Row({ space: 6 }) {
+            if (this.showStatus) {
+              Circle()
+                .width(6)
+                .height(6)
+                .fill(!this.online ? '#F59E0B' :
+                  (this.isPowerOn ? '#10B981' : (this.isDarkMode ? '#64748B' : '#94A3B8')))
+              Text(this.statusText)
+                .fontSize(12)
+                .fontColor(this.textSecondaryColor)
+                .maxLines(1)
+            }
+            Text(this.locationText)
+              .fontSize(12)
+              .fontColor(this.textSecondaryColor)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        if (this.isFavorite) {
+          SymbolGlyph($r('sys.symbol.star_fill'))
+            .fontSize(14)
+            .fontColor(['#F5A623'])
+        }
+      }
+      .width('100%')
+      .onClick(() => {
+        this.onOpen();
+      })
+
+      Row({ space: 8 }) {
+        ForEach(this.largeActions.slice(0, 3), (action: HomeCardQuickAction) => {
+          this.largeActionButton(action)
+        }, (action: HomeCardQuickAction) => action.key)
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.SpaceBetween)
+    .padding(18)
+    .constraintSize({ minHeight: 150 })
+    .borderRadius(24)
+    .backgroundColor(deviceCardBackground(
+      this.glassCardEnabled, this.isDarkMode, this.online && this.isPowerOn))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .visualEffect(buildCardPointLightEffect(this.immersiveLightEnabled, this.isDarkMode))
+    .attributeModifier(cardMaterialModifier(
+      this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode,
+      this.online && this.isPowerOn, true))
   }
 
   private airerStatusLabel(): string {
@@ -199,6 +313,7 @@ export struct HomeDeviceCard {
       .width('100%')
     }
     .width('100%')
+    .justifyContent(FlexAlign.SpaceBetween)
     .padding(18)
     .constraintSize({ minHeight: 150 })
     .borderRadius(24)

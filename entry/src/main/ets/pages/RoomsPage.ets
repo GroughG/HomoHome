@@ -22,7 +22,7 @@
  */
 
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { deviceSymbol } from '../utils/DeviceSymbol';
 import { DeviceOverrideStore } from '../storage/DeviceOverrideStore';
 import { DeviceRemovalStore } from '../storage/DeviceRemovalStore';
@@ -1046,6 +1046,7 @@ struct RoomsPage {
     })
     }
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {
@@ -1074,6 +1075,7 @@ struct RoomsPage {
       }
     })
     .titleMode(HdsNavigationTitleMode.MINI)
+    .mode(NavigationMode.Stack)
     .hideBackButton(false)
     .bindToScrollable([this.scroller])
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])

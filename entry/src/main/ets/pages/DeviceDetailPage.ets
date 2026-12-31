@@ -21,7 +21,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { channelKey, splitSetting, switchChannels, SwitchChannel } from '../utils/HomeSwitch';
 import { userMessage } from '../models/XiaomiErrors';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
@@ -269,6 +269,9 @@ export struct DeviceDetailPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageProp('isWearable') isWearable: boolean = false;
+  @StorageProp('isLargeScreen') isLargeScreen: boolean = false;
+  @StorageProp('screenWidthVp') screenWidthVp: number = 0;
+  @StorageProp('screenHeightVp') screenHeightVp: number = 0;
 
   @State routerDevice: XiaomiDevice | null = null;
   @State routerReading: RouterStatus = {};
@@ -321,6 +324,33 @@ export struct DeviceDetailPage {
 
   private detailPadding(): number {
     return this.isWearable ? 12 : HwSpace.lg;
+  }
+
+  /** 仅平板 / PC 的宽窗口将详情拆为左右两栏；手机保持原来的单列顺序。 */
+  private isWideDetailLayout(): boolean {
+    return this.isLargeScreen && !this.isWearable && this.screenWidthVp >= 840;
+  }
+
+  private wideDetailLeftMinHeight(): number {
+    return Math.max(420, this.screenHeightVp - this.topOffset() - 160);
+  }
+
+  private hasWidePrimaryContent(): boolean {
+    if (this.isAirerDevice()) {
+      return this.findAirerMotorControl() !== null &&
+        this.isCardSelected(this.findAirerMotorControl() as PropertyControlDescriptor);
+    }
+    if (this.detailKind === 'tank') {
+      return this.selectedPowerControl() !== null || this.findTankLightSection() !== null;
+    }
+    if (this.detailKind === 'light') {
+      return this.selectedPowerControl() !== null;
+    }
+    if (this.detailKind.length > 0) {
+      return this.selectedPowerControl() !== null || this.widePrimarySections().length > 0;
+    }
+    // 普通设备左栏只保留名称、图片与状态；全部控制项在右栏，避免左栏堆成另一条长列表。
+    return false;
   }
 
   private async loadDeviceIcon(device: XiaomiDevice): Promise<void> {
@@ -879,7 +909,16 @@ export struct DeviceDetailPage {
       return false;
     }
     const key = `${control.siid}.${control.piid}`;
-    if (!control.writable || this.writingProperties.includes(key)) {
+    if (this.writingProperties.includes(key)) {
+      return false;
+    }
+    const wirelessPlan = control.type === CapabilityControlType.TOGGLE ?
+      wirelessPlanForPower(this.wirelessPlans, control.siid, control.piid) : null;
+    if (wirelessPlan !== null && wirelessPlan.actionAiid >= 0 &&
+      isWirelessModeValue(wirelessPlan, this.valueByKey(`${wirelessPlan.modeSiid}.${wirelessPlan.modePiid}`))) {
+      return this.sendWirelessSwitchClick(control, wirelessPlan);
+    }
+    if (!control.writable) {
       return false;
     }
     this.errorMessage = '';
@@ -889,14 +928,10 @@ export struct DeviceDetailPage {
     }
     const previous: Object | undefined = this.getValue(control);
     const staged = this.tankDrafts.some((item: PropertyValueState) => item.key === key);
-    if (!staged && control.readable) {
-      const plan = control.type === CapabilityControlType.TOGGLE ?
-        wirelessPlanForPower(this.wirelessPlans, control.siid, control.piid) : null;
-      if (plan !== null && plan.actionAiid >= 0 &&
-        isWirelessModeValue(plan, this.valueByKey(`${plan.modeSiid}.${plan.modePiid}`))) {
-        return this.sendWirelessSwitchClick(control, plan);
+    if (!staged) {
+      if (control.readable) {
+        return this.setOptimisticReadableValue(control, value, previous);
       }
-      return this.setOptimisticReadableValue(control, value, previous);
     }
     this.writingProperties = this.writingProperties.concat([key]);
     if (!staged) this.updateValueState(key, value);
@@ -2437,6 +2472,44 @@ export struct DeviceDetailPage {
     });
   }
 
+  private isPrimaryLegacyControl(control: PropertyControlDescriptor): boolean {
+    if (control.type === CapabilityControlType.SLIDER ||
+      control.type === CapabilityControlType.TEMPERATURE ||
+      control.type === CapabilityControlType.VOLUME) {
+      return true;
+    }
+    const label = control.label;
+    const words: string[] = ['亮度', '色温', '颜色', '模式', '风速', '档位', '温度', '位置', '高度',
+      '升降', '照明', '音量', '屏幕', '摆风', '方向'];
+    for (let i = 0; i < words.length; i++) {
+      if (label.includes(words[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private widePrimarySmallControls(): PropertyControlDescriptor[] {
+    const small = this.selectedSmallControls();
+    const primary = small.filter((control: PropertyControlDescriptor): boolean =>
+      this.isPrimaryLegacyControl(control));
+    if (primary.length > 0) {
+      return primary;
+    }
+    return small.length > 0 ? [small[0]] : [];
+  }
+
+  private wideSecondarySmallControls(): PropertyControlDescriptor[] {
+    const primary = this.widePrimarySmallControls();
+    return this.selectedSmallControls().filter((control: PropertyControlDescriptor): boolean =>
+      primary.indexOf(control) < 0);
+  }
+
+  private hasLegacyPrimaryControls(): boolean {
+    return this.selectedPowerControl() !== null || this.selectedSelectControls().length > 0 ||
+      this.widePrimarySmallControls().length > 0;
+  }
+
   private selectedReadoutControls(): PropertyControlDescriptor[] {
     return this.selectedPropertyControls().filter((control: PropertyControlDescriptor): boolean =>
       control.type === CapabilityControlType.READOUT && !control.writable);
@@ -2534,6 +2607,35 @@ export struct DeviceDetailPage {
     const lightSection = this.findTankLightSection();
     return this.deviceControlSections.filter((s: DeviceControlSection): boolean =>
       lightSection === null || s.id !== lightSection.id);
+  }
+
+  /** 详情左栏：只放当前设备最高频的组件，其余进入右栏。 */
+  private widePrimarySections(): DeviceControlSection[] {
+    if (this.detailKind.length === 0 || this.detailKind === 'tank' || this.detailKind === 'light' ||
+      this.deviceControlSections.length === 0) {
+      return [];
+    }
+    if (this.detailKind === 'panel') {
+      return this.deviceControlSections.filter((section: DeviceControlSection): boolean => section.id === -1);
+    }
+    if (this.detailKind === 'fan' || this.detailKind === 'air-purifier') {
+      const preferred = this.deviceControlSections.filter((section: DeviceControlSection): boolean =>
+        section.title.includes('风速') || section.title.includes('模式'));
+      if (preferred.length > 0) {
+        return [preferred[0]];
+      }
+    }
+    return [this.deviceControlSections[0]];
+  }
+
+  private wideSecondarySections(): DeviceControlSection[] {
+    const primary = this.widePrimarySections();
+    return this.deviceControlSections.filter((section: DeviceControlSection): boolean =>
+      primary.indexOf(section) < 0);
+  }
+
+  private detailSectionKey(section: DeviceControlSection): string {
+    return section.id === -1 ? `buttons_${this.deviceNameVersion}` : `section_${section.id}`;
   }
 
   private findSectionToggle(section: DeviceControlSection): PropertyControlDescriptor | null {
@@ -4189,7 +4291,7 @@ export struct DeviceDetailPage {
   @Builder
   tankHeroHeader() {
     Column({ space: 8 }) {
-      this.deviceImage(120)
+      this.deviceImage(this.isWideDetailLayout() ? 176 : 120)
       Row({ space: 2 }) {
         Text(this.tankTempValueText())
           .fontSize(50)
@@ -4240,13 +4342,13 @@ export struct DeviceDetailPage {
   lightHeroHeader() {
     Column({ space: 10 }) {
       if (this.deviceIconUrl.length > 0 && !this.deviceIconLoadFailed) {
-        this.deviceImage(120)
+        this.deviceImage(this.isWideDetailLayout() ? 176 : 120)
       } else {
       Stack({ alignContent: Alignment.Center }) {
         Column()
-          .width(64)
-          .height(64)
-          .borderRadius(32)
+          .width(this.isWideDetailLayout() ? 96 : 64)
+          .height(this.isWideDetailLayout() ? 96 : 64)
+          .borderRadius(this.isWideDetailLayout() ? 48 : 32)
           .linearGradient({
             angle: 135,
             colors: this.lightOrbColors()
@@ -4261,13 +4363,13 @@ export struct DeviceDetailPage {
             ? { radius: 20, color: '#45FFB830', offsetX: 0, offsetY: 4 }
             : { radius: 6, color: '#10000000', offsetX: 0, offsetY: 2 })
         Image($r('app.media.ic_dev_light'))
-          .width(36)
-          .height(36)
+          .width(this.isWideDetailLayout() ? 56 : 36)
+          .height(this.isWideDetailLayout() ? 56 : 36)
           .objectFit(ImageFit.Contain)
           .opacity(this.isMainPowerOn() ? 0.98 : 0.45)
       }
-      .width(64)
-      .height(64)
+      .width(this.isWideDetailLayout() ? 96 : 64)
+      .height(this.isWideDetailLayout() ? 96 : 64)
       }
 
       if (this.isMainPowerOn()) {
@@ -4408,7 +4510,8 @@ export struct DeviceDetailPage {
         }, (mode: TankMode, index?: number) => `sw_${mode.id}_${mode.name}_${mode.color}`)
     }
     .width('100%')
-    .enabled(control.writable && !this.writingProperties.includes(`${control.siid}.${control.piid}`))
+    .enabled(control.writable &&
+      !this.writingProperties.includes(`${control.siid}.${control.piid}`))
     .opacity(this.writingProperties.includes(`${control.siid}.${control.piid}`) ? 0.6 : 1)
 
   }
@@ -4654,7 +4757,7 @@ export struct DeviceDetailPage {
           }
         })
       }
-      .width((this.isWideControl(control) || this.isOnlyControlCard()) ? '100%' : '48.5%')
+      .width((this.isWideDetailLayout() || this.isWideControl(control) || this.isOnlyControlCard()) ? '100%' : '48.5%')
       .margin({ bottom: 10 })
     }
   }
@@ -4785,7 +4888,7 @@ export struct DeviceDetailPage {
   @Builder
   deviceHero() {
     Column({ space: 10 }) {
-      this.deviceImage(120)
+      this.deviceImage(this.isWideDetailLayout() ? 176 : 120)
       if (this.hasHvacTemperaturePanel()) {
         this.hvacTemperaturePanel()
       }
@@ -5390,12 +5493,16 @@ export struct DeviceDetailPage {
   }
 
   @Builder
-  airerLayout() {
+  airerMotorLayout() {
+    if (this.findAirerMotorControl() !== null &&
+      this.isCardSelected(this.findAirerMotorControl() as PropertyControlDescriptor)) {
+      this.airerMotorCard(this.findAirerMotorControl() as PropertyControlDescriptor)
+    }
+  }
+
+  @Builder
+  airerSecondaryLayout() {
     Column({ space: 14 }) {
-      if (this.findAirerMotorControl() !== null &&
-        this.isCardSelected(this.findAirerMotorControl() as PropertyControlDescriptor)) {
-        this.airerMotorCard(this.findAirerMotorControl() as PropertyControlDescriptor)
-      }
       // 只保留一个位置滑块：运行时显示当前实际位置，拖动时写入设定位置。
       if (this.findAirerTargetPositionControl() !== null &&
         this.isCardSelected(this.findAirerTargetPositionControl() as PropertyControlDescriptor)) {
@@ -5424,6 +5531,15 @@ export struct DeviceDetailPage {
         }
         .width('100%')
       }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  airerLayout() {
+    Column({ space: 14 }) {
+      this.airerMotorLayout()
+      this.airerSecondaryLayout()
     }
     .width('100%')
   }
@@ -5485,6 +5601,7 @@ export struct DeviceDetailPage {
         control: control,
         value: this.airerDisplayPosition !== undefined ? this.airerDisplayPosition : this.getValue(control),
         cardRadius: HwRadius.large,
+        integerDisplay: true,
         busy: this.writingProperties.includes(`${control.siid}.${control.piid}`),
         onChanged: (value: Object) => {
           if (Number.isFinite(Number(value))) {
@@ -5621,7 +5738,8 @@ export struct DeviceDetailPage {
     })
     .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode,
       this.powerState(control) === true, true))
-    .enabled(control.writable && !this.writingProperties.includes(`${control.siid}.${control.piid}`))
+    .enabled((control.writable || this.isWirelessPowerControl(control)) &&
+      !this.writingProperties.includes(`${control.siid}.${control.piid}`))
     .onClick(() => {
       const state = this.powerState(control);
       if (this.isWirelessPowerControl(control) || state !== undefined) {
@@ -5690,7 +5808,8 @@ export struct DeviceDetailPage {
     .smartGestureShortcut({ action: GestureShortcut.PRIMARY })
     .accessibilityDescription(this.isWirelessPowerControl(control) ? '轻触发送单击操作' :
       (this.powerState(control) === undefined ? '' : (this.powerState(control) ? '轻触关闭' : '轻触开启')))
-    .enabled(control.writable && !this.writingProperties.includes(`${control.siid}.${control.piid}`))
+    .enabled((control.writable || this.isWirelessPowerControl(control)) &&
+      !this.writingProperties.includes(`${control.siid}.${control.piid}`))
     .onClick(() => {
       const state = this.powerState(control);
       if (this.writingProperties.includes(`${control.siid}.${control.piid}`)) {
@@ -5738,6 +5857,91 @@ export struct DeviceDetailPage {
         }
       }, (readout: PropertyControlDescriptor) => `ro_${readout.siid}_${readout.piid}`)
     }
+    .width('100%')
+    .padding(HwSpace.lg)
+    .borderRadius(HwRadius.large)
+    .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
+    .clip(true)
+  }
+
+  @Builder
+  powerInfoCard() {
+    Column({ space: 14 }) {
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.power')).fontSize(18).fontColor([HwColor.primary])
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(HwColor.accentFill)
+        Text('用电信息')
+          .fontFamily(this.appFontFamily('用电信息'))
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(HwColor.textPrimary)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 8 }) {
+        Column({ space: 4 }) {
+          Text(this.todayEnergy)
+            .fontFamily(this.appFontFamily(this.todayEnergy))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(HwColor.textPrimary)
+            .maxLines(1)
+          Text('今日用电')
+            .fontSize(12)
+            .fontColor(HwColor.textSecondary)
+        }
+        .layoutWeight(1)
+        .padding({ top: 10, bottom: 10, left: 6, right: 6 })
+        .borderRadius(14)
+        .backgroundColor(this.isDarkMode ? '#1C2632' : '#F3F7FB')
+
+        Column({ space: 4 }) {
+          Text(this.monthEnergy)
+            .fontFamily(this.appFontFamily(this.monthEnergy))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(HwColor.textPrimary)
+            .maxLines(1)
+          Text('近一月')
+            .fontSize(12)
+            .fontColor(HwColor.textSecondary)
+        }
+        .layoutWeight(1)
+        .padding({ top: 10, bottom: 10, left: 6, right: 6 })
+        .borderRadius(14)
+        .backgroundColor(this.isDarkMode ? '#1C2632' : '#F3F7FB')
+
+        Column({ space: 4 }) {
+          Text(this.currentPower)
+            .fontFamily(this.appFontFamily(this.currentPower))
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(HwColor.primary)
+            .maxLines(1)
+          Text('当前功率')
+            .fontSize(12)
+            .fontColor(HwColor.textSecondary)
+        }
+        .layoutWeight(1)
+        .padding({ top: 10, bottom: 10, left: 6, right: 6 })
+        .borderRadius(14)
+        .backgroundColor(this.isDarkMode ? '#1C2632' : '#F3F7FB')
+      }
+      .width('100%')
+    }
+    .alignItems(HorizontalAlign.Start)
     .width('100%')
     .padding(HwSpace.lg)
     .borderRadius(HwRadius.large)
@@ -6059,6 +6263,136 @@ export struct DeviceDetailPage {
     }
   }
 
+  @Builder
+  wideIdentityContent() {
+    if (this.detailKind === 'tank') {
+      if (this.device?.model === 'hfjh.fishbowl.m100') {
+        this.tankNotices()
+      }
+      this.tankHeroHeader()
+    } else if (this.detailKind === 'light') {
+      this.lightHeroHeader()
+    } else {
+      this.deviceHero()
+    }
+    if (!this.routerDevice && this.controls.length === 0 && this.extendedControls.length === 0 &&
+      this.actions.length === 0) {
+      Text('暂无可显示的设备功能')
+        .fontSize(16)
+        .fontColor(HwColor.textSecondary)
+        .padding(HwSpace.lg)
+    }
+  }
+
+  @Builder
+  legacySmallControlList(controls: PropertyControlDescriptor[]) {
+    if (controls.length > 0) {
+      Flex({
+        wrap: FlexWrap.Wrap,
+        justifyContent: FlexAlign.SpaceBetween,
+        alignItems: ItemAlign.Start
+      }) {
+        ForEach(this.buildLayoutItems(controls), (item: ControlLayoutItem) => {
+          if (item.kind === 'group') {
+            this.readoutGroupCard(item.controls)
+          } else if (item.controls[0].type === CapabilityControlType.TOGGLE) {
+            this.toggleRowCard(item.controls[0])
+          } else if (this.shouldUseLightingPowerCard(item.controls[0])) {
+            this.powerCard(item.controls[0])
+          } else {
+            this.singleControlCard(item.controls[0])
+          }
+        }, (item: ControlLayoutItem) => `wide_${item.key}`)
+      }
+      .width('100%')
+    }
+  }
+
+  @Builder
+  wideDetailSection(section: DeviceControlSection) {
+    if (this.detailKind === 'panel' && section.id === -1) {
+      this.switchChannelSection(section.controls)
+    } else {
+      this.deviceSection(section)
+    }
+  }
+
+  @Builder
+  widePrimaryContent() {
+    if (this.isAirerDevice()) {
+      // 晾衣架：设备图/名称 + 升降电机是最高频入口，其余放在右栏。
+      this.airerMotorLayout()
+    } else if (this.detailKind === 'tank') {
+      if (this.selectedPowerControl() !== null) {
+        this.powerCard(this.selectedPowerControl() as PropertyControlDescriptor)
+      }
+      if (this.findTankLightSection() !== null) {
+        this.tankLightCard(this.findTankLightSection() as DeviceControlSection)
+      }
+    } else if (this.detailKind === 'light') {
+      // 灯具：左栏只保留身份信息与总开关，模式/亮度/色温等细控放右栏。
+      if (this.selectedPowerControl() !== null) {
+        this.powerCard(this.selectedPowerControl() as PropertyControlDescriptor)
+      }
+    } else if (this.detailKind.length > 0) {
+      if (this.selectedPowerControl() !== null) {
+        this.powerCard(this.selectedPowerControl() as PropertyControlDescriptor)
+      }
+      ForEach(this.widePrimarySections(), (section: DeviceControlSection) => {
+        this.wideDetailSection(section)
+      }, (section: DeviceControlSection) => `wide_left_${this.detailSectionKey(section)}`)
+    }
+  }
+
+  @Builder
+  wideSecondaryContent() {
+    if (this.isAirerDevice()) {
+      // 晾衣架：位置、照明、亮度与扩展开关。
+      this.airerSecondaryLayout()
+    } else if (this.detailKind === 'tank') {
+      ForEach(this.nonLightTankSections(), (section: DeviceControlSection) => {
+        this.deviceSection(section)
+      }, (section: DeviceControlSection) => `wide_right_${this.detailSectionKey(section)}`)
+    } else if (this.detailKind.length > 0) {
+      ForEach(this.wideSecondarySections(), (section: DeviceControlSection) => {
+        this.wideDetailSection(section)
+      }, (section: DeviceControlSection) => `wide_right_${this.detailSectionKey(section)}`)
+    } else {
+      // 普通设备：左栏只留名称/图片/状态，控制项按“总开关 → 模式 → 小控件 → 读数”放右栏。
+      if (this.selectedPowerControl() !== null) {
+        this.powerCard(this.selectedPowerControl() as PropertyControlDescriptor)
+      }
+      ForEach(this.selectedSelectControls(), (select: PropertyControlDescriptor) => {
+        PropertyControl({
+          control: select,
+          value: this.getValue(select),
+          compact: false,
+          cardRadius: HwRadius.large,
+          busy: this.writingProperties.includes(`${select.siid}.${select.piid}`),
+          onChanged: (value: Object) => {
+            this.setValue(select, value);
+          }
+        })
+      }, (select: PropertyControlDescriptor) => `wide_sel_${select.siid}_${select.piid}`)
+      if (this.selectedSmallControls().length > 0) {
+        this.legacySmallControlList(this.selectedSmallControls())
+      }
+      if (this.selectedReadoutControls().length > 0 && this.anyReadableValue(this.selectedReadoutControls())) {
+        this.readoutSummaryCard(this.selectedReadoutControls())
+      }
+    }
+    if (this.showPowerInfo) {
+      this.powerInfoCard()
+    }
+    if (this.showTrendChart()) {
+      this.trendChart()
+    }
+    if (this.device?.model === 'hfjh.fishbowl.m100') {
+      this.tankFeedingCard()
+      this.tankSupplies()
+    }
+  }
+
   build() {
     HdsNavDestination() {
       Stack({ alignContent: Alignment.TopStart }) {
@@ -6179,6 +6513,37 @@ export struct DeviceDetailPage {
               }
 
               Column({ space: 14 }) {
+              if (this.isWideDetailLayout()) {
+                Row({ space: 20 }) {
+                  Column() {
+                    Column({ space: 14 }) {
+                      this.wideIdentityContent()
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+
+                    if (this.hasWidePrimaryContent()) {
+                      Column({ space: 14 }) {
+                        this.widePrimaryContent()
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start)
+                    }
+                  }
+                  .layoutWeight(1)
+                  .constraintSize({ minHeight: this.wideDetailLeftMinHeight() })
+                  .justifyContent(this.hasWidePrimaryContent() ? FlexAlign.SpaceBetween : FlexAlign.Center)
+                  .alignItems(HorizontalAlign.Start)
+
+                  Column({ space: 14 }) {
+                    this.wideSecondaryContent()
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+              } else {
               if (this.detailKind === 'tank') {
                 if (this.device?.model === 'hfjh.fishbowl.m100') {
                   this.tankNotices()
@@ -6266,87 +6631,7 @@ export struct DeviceDetailPage {
               }
 
               if (this.showPowerInfo) {
-                Column({ space: 14 }) {
-                  Row({ space: 10 }) {
-                    Stack({ alignContent: Alignment.Center }) {
-                      SymbolGlyph($r('sys.symbol.power')).fontSize(18).fontColor([HwColor.primary])
-                    }
-                    .width(30)
-                    .height(30)
-                    .borderRadius(15)
-                    .backgroundColor(HwColor.accentFill)
-                    Text('用电信息')
-                      .fontFamily(this.appFontFamily('用电信息'))
-                      .fontSize(16)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(HwColor.textPrimary)
-                  }
-                  .width('100%')
-                  .alignItems(VerticalAlign.Center)
-
-                  Row({ space: 8 }) {
-                    Column({ space: 4 }) {
-                      Text(this.todayEnergy)
-                        .fontFamily(this.appFontFamily(this.todayEnergy))
-                        .fontSize(18)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(HwColor.textPrimary)
-                        .maxLines(1)
-                      Text('今日用电')
-                        .fontSize(12)
-                        .fontColor(HwColor.textSecondary)
-                    }
-                    .layoutWeight(1)
-                    .padding({ top: 10, bottom: 10, left: 6, right: 6 })
-                    .borderRadius(14)
-                    .backgroundColor(this.isDarkMode ? '#1C2632' : '#F3F7FB')
-
-                    Column({ space: 4 }) {
-                      Text(this.monthEnergy)
-                        .fontFamily(this.appFontFamily(this.monthEnergy))
-                        .fontSize(18)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(HwColor.textPrimary)
-                        .maxLines(1)
-                      Text('近一月')
-                        .fontSize(12)
-                        .fontColor(HwColor.textSecondary)
-                    }
-                    .layoutWeight(1)
-                    .padding({ top: 10, bottom: 10, left: 6, right: 6 })
-                    .borderRadius(14)
-                    .backgroundColor(this.isDarkMode ? '#1C2632' : '#F3F7FB')
-
-                    Column({ space: 4 }) {
-                      Text(this.currentPower)
-                        .fontFamily(this.appFontFamily(this.currentPower))
-                        .fontSize(18)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(HwColor.primary)
-                        .maxLines(1)
-                      Text('当前功率')
-                        .fontSize(12)
-                        .fontColor(HwColor.textSecondary)
-                    }
-                    .layoutWeight(1)
-                    .padding({ top: 10, bottom: 10, left: 6, right: 6 })
-                    .borderRadius(14)
-                    .backgroundColor(this.isDarkMode ? '#1C2632' : '#F3F7FB')
-                  }
-                  .width('100%')
-                }
-                .alignItems(HorizontalAlign.Start)
-                .width('100%')
-                .padding(HwSpace.lg)
-                .borderRadius(HwRadius.large)
-                .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
-                .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
-                .border({
-                  width: cardGlassBorderWidth(this.glassCardEnabled),
-                  color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
-                })
-                .attributeModifier(cardMaterialModifier(this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
-                .clip(true)
+                this.powerInfoCard()
               }
 
               // 趋势图仅温湿度计展示
@@ -6361,6 +6646,7 @@ export struct DeviceDetailPage {
                 this.tankSupplies()
               }
 
+              }
               }
               .width('100%')
               .enabled(!this.offline)
@@ -6415,6 +6701,7 @@ export struct DeviceDetailPage {
     .hideBackButton(false)
     .hideToolBar(true, true)
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {

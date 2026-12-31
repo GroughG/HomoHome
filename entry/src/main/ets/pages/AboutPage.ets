@@ -22,7 +22,7 @@
  */
 
 import { HdsNavigation, HdsNavigationTitleMode, IconStyleMode } from '@kit.UIDesignKit';
-import { gradientBlurStyle } from '../utils/NavTitleBar';
+import { gradientBlurStyle, titleBarEndPadding } from '../utils/NavTitleBar';
 import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { resolveAppFontFamily } from '../utils/CustomFonts';
 import { HwColor, HwRadius, HwSpace, MijiaOverviewCardText } from '../utils/DesignTokens';
@@ -59,8 +59,8 @@ struct AboutPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageProp('navigationBarHeight') navigationBarHeight: number = 0;
-  @State versionName: string = '1.5.0';
-  @State versionCode: number = 1001401;
+  @State versionName: string = '1.6.0';
+  @State versionCode: number = 1001501;
 
   aboutToAppear(): void {
     FeedbackLogService.setCurrentPage('关于页');
@@ -293,6 +293,7 @@ struct AboutPage {
     })
     }
     .titleBar({
+      padding: titleBarEndPadding(),
       avoidLayoutSafeArea: true,
       style: gradientBlurStyle(this.isDarkMode),
       content: {
@@ -309,6 +310,7 @@ struct AboutPage {
       }
     })
     .titleMode(HdsNavigationTitleMode.MINI)
+    .mode(NavigationMode.Stack)
     .hideBackButton(false)
     .bindToScrollable([this.scroller])
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])

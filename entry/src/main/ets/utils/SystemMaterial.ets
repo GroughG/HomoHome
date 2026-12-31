@@ -40,6 +40,15 @@ export function isApi26OrAbove(): boolean {
   }
 }
 
+/** PC/2in1 桌面端卡片使用无阴影、无边框的平面样式，移动端保持原有层级。 */
+function isDesktopCardChromeDisabled(): boolean {
+  try {
+    return deviceInfo.deviceType === '2in1';
+  } catch (_err) {
+    return false;
+  }
+}
+
 /** 设备是否支持鸿蒙 7 (API 26) 原生 uiMaterial 沉浸系统材质 */
 export function supportsApi26ImmersiveMaterial(): boolean {
   if (!isApi26OrAbove()) {
@@ -100,7 +109,7 @@ export function buildCardSystemMaterial(
   isAccent: boolean = false,
   interactive: boolean = false
 ): uiMaterial.Material | undefined {
-  if (!glassEnabled || !supportsApi26ImmersiveMaterial()) {
+  if (!glassEnabled || !supportsApi26ImmersiveMaterial() || isDesktopCardChromeDisabled()) {
     return undefined;
   }
   try {
@@ -113,7 +122,7 @@ export function buildCardSystemMaterial(
     return new uiMaterial.ImmersiveMaterial({
       style: isDark ? uiMaterial.ImmersiveStyle.REGULAR : uiMaterial.ImmersiveStyle.THIN,
       materialColor: tint,
-      applyShadow: true,
+      applyShadow: !isDesktopCardChromeDisabled(),
       interactive: interactive,
       lightEffect: lightOptions
     });
@@ -130,14 +139,14 @@ export function buildPillSystemMaterial(
   immersiveLightEnabled: boolean,
   isDark: boolean
 ): uiMaterial.Material | undefined {
-  if (!glassEnabled || !supportsApi26ImmersiveMaterial()) {
+  if (!glassEnabled || !supportsApi26ImmersiveMaterial() || isDesktopCardChromeDisabled()) {
     return undefined;
   }
   try {
     return new uiMaterial.ImmersiveMaterial({
       style: uiMaterial.ImmersiveStyle.THIN,
       materialColor: isDark ? '#58202B38' : '#78FFFFFF',
-      applyShadow: true,
+      applyShadow: !isDesktopCardChromeDisabled(),
       interactive: true,
       lightEffect: immersiveLightEnabled ? { color: isDark ? '#887CC8FF' : '#D0FFFFFF' } : null
     });
@@ -172,7 +181,8 @@ export function buildSheetCloseMaterial(
  * 构建鸿蒙 6 兼容的点光源边缘特效；在 HarmonyOS 7 (API 26+) 启用了原生 uiMaterial 时自动让位避免重复叠加。
  */
 export function buildCardPointLightEffect(enabled: boolean, isDark: boolean): VisualEffect | undefined {
-  if (!enabled || supportsApi26ImmersiveMaterial() || !isApi20OrAbove()) {
+  if (!enabled || supportsApi26ImmersiveMaterial() || !isApi20OrAbove() ||
+    isDesktopCardChromeDisabled()) {
     return undefined;
   }
   try {
@@ -225,6 +235,9 @@ export function surfaceCardBackground(glassEnabled: boolean, isDark: boolean): R
 
 /** 玻璃高光描边颜色 */
 export function cardGlassBorderColor(glassEnabled: boolean, isDark: boolean): ResourceColor {
+  if (isDesktopCardChromeDisabled()) {
+    return Color.Transparent;
+  }
   if (!glassEnabled || supportsApi26ImmersiveMaterial()) {
     return Color.Transparent;
   }
@@ -233,6 +246,9 @@ export function cardGlassBorderColor(glassEnabled: boolean, isDark: boolean): Re
 
 /** 玻璃高光描边宽度 */
 export function cardGlassBorderWidth(glassEnabled: boolean): number {
+  if (isDesktopCardChromeDisabled()) {
+    return 0;
+  }
   return (glassEnabled && !supportsApi26ImmersiveMaterial()) ? 1 : 0;
 }
 
