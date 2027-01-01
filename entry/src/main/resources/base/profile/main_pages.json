@@ -14,6 +14,10 @@
     "pages/BackgroundCropPage",
     "pages/FontManagePage",
     "pages/SceneCreatePage",
-    "pages/WidgetManagePage"
+    "pages/WidgetManagePage",
+    "pages/VoiceControlPage",
+    "pages/GatewaysPage",
+    "pages/HomeManagePage",
+    "pages/WidgetEditPage"
   ]
 }

@@ -56,28 +56,65 @@ struct SceneWidgetCard {
     });
   }
 
+  // 场景卡片顶栏：家庭名与执行状态，点击进入智能场景页。
+  @Builder
+  header() {
+    Row({ space: 6 }) {
+      Image($r('app.media.mijia_icon'))
+        .width(18)
+        .height(18)
+        .borderRadius(5)
+        .objectFit(ImageFit.Cover)
+
+      Text(this.homeName)
+        .fontSize(this.isCompact ? 13 : 14)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.widget_text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      if (this.statusText.length > 0) {
+        Text(this.statusText)
+          .fontSize(10)
+          .fontColor($r('app.color.widget_text_secondary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+          .borderRadius(9)
+          .backgroundColor($r('app.color.widget_tile'))
+      }
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.openSmartTab();
+    })
+  }
+
+  // 首页风格的圆角场景卡片：图标 + 场景名，使用主题资源适配深浅色。
   @Builder
   sceneButton(sceneId: string, homeId: string, name: string) {
-    Row({ space: 6 }) {
+    Row({ space: 8 }) {
       Image((name.includes('晚安') || name.includes('睡眠') || name.includes('夜'))
         ? $r('app.media.ic_scene_night') : $r('app.media.ic_scene_bolt'))
-        .width(15)
-        .height(15)
+        .width(17)
+        .height(17)
         .objectFit(ImageFit.Contain)
       Text(name)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#181C24')
+        .fontColor($r('app.color.widget_text_primary'))
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 10, right: 10 })
-    .borderRadius(14)
-    .backgroundColor('#F0FFFFFF')
-    .border({ width: 1, color: '#80FFFFFF' })
+    .padding({ left: 12, right: 12 })
+    .borderRadius(16)
+    .backgroundColor($r('app.color.widget_tile'))
+    .border({ width: 1, color: $r('app.color.widget_stroke') })
     .alignItems(VerticalAlign.Center)
     .onClick(() => {
       this.triggerScene(sceneId, homeId, name);
@@ -86,49 +123,35 @@ struct SceneWidgetCard {
 
   build() {
     Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        Image($r('app.media.mijia_icon'))
-          .width(18)
-          .height(18)
-          .borderRadius(5)
-          .objectFit(ImageFit.Cover)
-
-        Text(this.homeName)
-          .fontSize(this.isCompact ? 13 : 14)
-          .fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFF')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-
-        if (this.statusText.length > 0) {
-          Text(this.statusText)
-            .fontSize(10)
-            .fontColor('#FFFFFF')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-            .borderRadius(9)
-            .backgroundColor('#33FFFFFF')
-        }
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-      .onClick(() => {
-        this.openSmartTab();
-      })
+      this.header()
 
       if (this.isCompact && this.s1Id.length > 0 && !this.s2Id.length) {
+        // 2x2 仅固定一个场景时保留大号单按钮。
         Column({ space: 6 }) {
           Image(this.s1Name.includes('晚安') || this.s1Name.includes('睡眠')
             ? $r('app.media.ic_scene_night') : $r('app.media.ic_scene_bolt'))
-            .width(26).height(26).objectFit(ImageFit.Contain)
-          Text(this.s1Name).fontSize(16).fontWeight(FontWeight.Medium)
-            .fontColor('#181C24').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width(28)
+            .height(28)
+            .objectFit(ImageFit.Contain)
+          Text(this.s1Name)
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.widget_text_primary'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textAlign(TextAlign.Center)
         }
-        .justifyContent(FlexAlign.Center).width('100%').layoutWeight(1)
-        .backgroundColor('#F0FFFFFF').borderRadius(14).padding(8)
-        .onClick(() => { this.triggerScene(this.s1Id, this.s1HomeId, this.s1Name); })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .width('100%')
+        .layoutWeight(1)
+        .backgroundColor($r('app.color.widget_tile'))
+        .border({ width: 1, color: $r('app.color.widget_stroke') })
+        .borderRadius(18)
+        .padding(8)
+        .onClick(() => {
+          this.triggerScene(this.s1Id, this.s1HomeId, this.s1Name);
+        })
       } else if (this.isCompact) {
         Column({ space: 8 }) {
           Row() {
@@ -193,11 +216,10 @@ struct SceneWidgetCard {
     }
     .width('100%')
     .height('100%')
-    .padding(this.isCompact ? 12 : 14)
-    .linearGradient({
-      angle: 145,
-      colors: [['#3B6FD4', 0.0], ['#5F95E6', 0.65], ['#7CB4F0', 1.0]]
-    })
+    .padding(12)
+    .borderRadius(24)
+    .backgroundColor($r('app.color.widget_surface'))
+    .border({ width: 1, color: $r('app.color.widget_stroke') })
     .onClick(() => {
       this.openSmartTab();
     })

@@ -111,7 +111,8 @@ export function parseMiAccountCoreInfo(json: string): MiAccountProfile | null {
     const rawData = root['data'];
     if (rawData === undefined || rawData === null) return null;
     const data = rawData as Record<string, Object>;
-    const icon = readFirstText(data, ['icon', 'avatar', 'miliaoIcon', 'headIcon', 'headUrl']);
+    const icon = readFirstText(data, ['icon', 'iconUrl', 'avatar', 'avatarUrl', 'miliaoIcon',
+      'headIcon', 'headUrl', 'headImg', 'headImgUrl', 'portrait', 'portraitUrl', 'photoUrl']);
     const nickname = readFirstText(data, ['userName', 'nickName', 'nickname', 'miliaoNick', 'name']);
     const userId = readFirstText(data, ['miId', 'userId', 'uid']);
     if (icon.length === 0 && nickname.length === 0 && userId.length === 0) return null;
@@ -141,7 +142,8 @@ export function parseMiAccountUserInfo(body: string): MiAccountProfile | null {
     if (nested !== undefined && nested !== null) {
       data = nested as Record<string, Object>;
     }
-    const icon = readFirstText(data, ['icon', 'avatar', 'miliaoIcon', 'headIcon', 'headUrl']);
+    const icon = readFirstText(data, ['icon', 'iconUrl', 'avatar', 'avatarUrl', 'miliaoIcon',
+      'headIcon', 'headUrl', 'headImg', 'headImgUrl', 'portrait', 'portraitUrl', 'photoUrl']);
     const nickname = readFirstText(data, ['userName', 'nickName', 'nickname', 'miliaoNick', 'uniqName', 'name']);
     const userId = readFirstText(data, ['userId', 'miId', 'uid']);
     if (icon.length === 0 && nickname.length === 0) return null;

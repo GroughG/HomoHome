@@ -62,6 +62,32 @@ export interface MijiaAuthData {
   locale: string;
 }
 
+function authText(value: string | undefined | null): string {
+  if (value === undefined || value === null) {
+    return '';
+  }
+  return typeof value === 'string' ? value : String(value);
+}
+
+/**
+ * 旧版登录把长轮询返回的数字型 userId/cUserId 原样落盘，读回后 `auth.userId.length` 为 undefined，
+ * 导致账号卡片显示「未获取到账号」。这里在内存中统一成字符串。
+ */
+export function normalizeMijiaAuth(auth: MijiaAuthData): MijiaAuthData {
+  const locale = authText(auth.locale);
+  return {
+    userId: authText(auth.userId),
+    cUserId: authText(auth.cUserId),
+    passToken: authText(auth.passToken),
+    ssecurity: authText(auth.ssecurity),
+    serviceToken: authText(auth.serviceToken),
+    deviceId: authText(auth.deviceId),
+    passO: authText(auth.passO),
+    userAgent: authText(auth.userAgent),
+    locale: locale.length > 0 ? locale : 'zh_CN'
+  };
+}
+
 const RETRYABLE_READ_URIS: string[] = [
   '/v2/homeroom/gethome_merged',
   '/v2/home/home_device_list',
@@ -545,6 +571,22 @@ export class MijiaApiClient {
     return this.request('/appgateway/miot/appsceneservice/AppSceneService/NewRunScene', data);
   }
 
+  /**
+   * 启用 / 停用云端自动化场景。
+   * 端点与参数取自官方米家 11.10.703 反编译：AppSceneService/SetSceneStatus，
+   * body = { scene_id, home_id, owner_uid, enable }。
+   */
+  async setSceneEnabled(sceneId: string, homeId: string, enable: boolean): Promise<Record<string, Object>> {
+    const ownerUid = await this.getHomeOwner(homeId);
+    const data: MijiaSceneEnabledRequest = {
+      scene_id: sceneId,
+      home_id: homeId,
+      owner_uid: ownerUid,
+      enable: enable
+    };
+    return this.request('/appgateway/miot/appsceneservice/AppSceneService/SetSceneStatus', data);
+  }
+
   async getHomeOwner(homeId: string): Promise<string> {
     const homes = await this.getHomes();
     for (let i = 0; i < homes.length; i++) {
@@ -685,6 +727,10 @@ export interface MijiaConsumableDetail {
   name: string;
   percent: number;
   remainText: string;
+  /** 服务端耗材状态：1 正常，2 不足，3 耗尽（缺省 -1） */
+  state: number;
+  /** inadeq 阈值（百分比），-1 表示服务端未给出 */
+  inadequatePercent: number;
 }
 
 export interface MijiaConsumableItem {
@@ -746,10 +792,23 @@ function parseConsumableDetails(entries: Record<string, Object>[]): MijiaConsuma
     } else if (typeof leftDayRaw === 'number' && leftDayRaw > 0) {
       remainText = `剩余约 ${leftDayRaw} 天`;
     }
+    const state = parseConsumableNumber(obj['state']);
+    let inadequatePercent = -1;
+    const inadeqRaw = obj['inadeq'];
+    if (typeof inadeqRaw === 'string' && inadeqRaw.length > 0) {
+      try {
+        const inadeqObj = JSON.parse(inadeqRaw) as Record<string, Object>;
+        inadequatePercent = parseConsumableNumber(inadeqObj['val']);
+      } catch (err) {
+        inadequatePercent = -1;
+      }
+    }
     results.push({
       name: name,
       percent: percent,
-      remainText: remainText
+      remainText: remainText,
+      state: state,
+      inadequatePercent: inadequatePercent
     });
   }
   return results;
@@ -768,6 +827,14 @@ interface MijiaSceneRunRequest {
   home_id: string;
   owner_uid: string;
 }
+
+interface MijiaSceneEnabledRequest {
+  scene_id: string;
+  home_id: string;
+  owner_uid: string;
+  enable: boolean;
+}
+
 
 interface MijiaStatisticsRequest {
   did: string;

@@ -336,6 +336,9 @@ export struct DeviceDetailPage {
   }
 
   private hasWidePrimaryContent(): boolean {
+    if (this.isScreenSwitchDevice()) {
+      return true;
+    }
     if (this.isAirerDevice()) {
       return this.findAirerMotorControl() !== null &&
         this.isCardSelected(this.findAirerMotorControl() as PropertyControlDescriptor);
@@ -2632,6 +2635,17 @@ export struct DeviceDetailPage {
     const primary = this.widePrimarySections();
     return this.deviceControlSections.filter((section: DeviceControlSection): boolean =>
       primary.indexOf(section) < 0);
+  }
+
+  /** 屏显开关的温湿度已固定在左侧主卡片中，宽屏右栏不再重复展示环境参数。 */
+  private wideRightSections(): DeviceControlSection[] {
+    const secondary = this.wideSecondarySections();
+    if (!this.isScreenSwitchDevice()) {
+      return secondary;
+    }
+    return secondary.filter((section: DeviceControlSection): boolean =>
+      !section.controls.every((control: PropertyControlDescriptor): boolean =>
+        control.siid === 6 && (control.piid === 1 || control.piid === 7)));
   }
 
   private detailSectionKey(section: DeviceControlSection): string {
@@ -5078,6 +5092,33 @@ export struct DeviceDetailPage {
     return text.includes('airer') || text.includes('晾衣');
   }
 
+  private isScreenSwitchDevice(): boolean {
+    const text = `${this.device?.model ?? ''} ${this.device?.urn ?? ''}`.toLowerCase();
+    return text.includes('isa.switch.kg02hl');
+  }
+
+  private findScreenSwitchProperty(siid: number, piid: number): PropertyControlDescriptor | null {
+    const all = this.controls.concat(this.extendedControls);
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].siid === siid && all[i].piid === piid) {
+        return all[i];
+      }
+    }
+    return null;
+  }
+
+  private screenSwitchPropertyText(siid: number, piid: number): string {
+    const control = this.findScreenSwitchProperty(siid, piid);
+    if (control === null) {
+      return '--';
+    }
+    const value = this.getValue(control);
+    if (value === undefined || value === null) {
+      return '--';
+    }
+    return this.groupValueText(control, value);
+  }
+
   private findAirerControl(keyword: string, exact: boolean = false, sliderOnly: boolean = false): PropertyControlDescriptor | null {
     const all = this.controls.concat(this.extendedControls);
     for (let i = 0; i < all.length; i++) {
@@ -6318,7 +6359,86 @@ export struct DeviceDetailPage {
   }
 
   @Builder
+  screenSwitchEnvironmentCard() {
+    Row() {
+      Column({ space: 6 }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.thermometer'))
+            .fontSize(16)
+            .fontColor([HwColor.primary])
+          Text('温度')
+            .fontFamily(this.appFontFamily('温度'))
+            .fontWeight(this.appFontWeight())
+            .fontSize(14)
+            .fontColor(HwColor.textSecondary)
+        }
+        .alignItems(VerticalAlign.Center)
+
+        Text(this.screenSwitchPropertyText(6, 7))
+          .fontFamily(this.appFontFamily(this.screenSwitchPropertyText(6, 7)))
+          .fontWeight(FontWeight.Bold)
+          .fontSize(34)
+          .minFontSize(22)
+          .maxFontSize(34)
+          .fontColor(HwColor.textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      Divider()
+        .vertical(true)
+        .height(58)
+        .color(this.isDarkMode ? '#26303B' : '#E3E8EF')
+
+      Column({ space: 6 }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.drop_fill'))
+            .fontSize(16)
+            .fontColor([HwColor.primary])
+          Text('湿度')
+            .fontFamily(this.appFontFamily('湿度'))
+            .fontWeight(this.appFontWeight())
+            .fontSize(14)
+            .fontColor(HwColor.textSecondary)
+        }
+        .alignItems(VerticalAlign.Center)
+
+        Text(this.screenSwitchPropertyText(6, 1))
+          .fontFamily(this.appFontFamily(this.screenSwitchPropertyText(6, 1)))
+          .fontWeight(FontWeight.Bold)
+          .fontSize(34)
+          .minFontSize(22)
+          .maxFontSize(34)
+          .fontColor(HwColor.textPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .padding({ left: 20 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 18, bottom: 18 })
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(HwRadius.large)
+    .backgroundColor(surfaceCardBackground(this.glassCardEnabled, this.isDarkMode))
+    .backgroundBlurStyle(cardBlurStyle(this.glassCardEnabled, this.isDarkMode))
+    .border({
+      width: cardGlassBorderWidth(this.glassCardEnabled),
+      color: cardGlassBorderColor(this.glassCardEnabled, this.isDarkMode)
+    })
+    .attributeModifier(cardMaterialModifier(
+      this.glassCardEnabled, this.immersiveLightEnabled, this.isDarkMode, false, false))
+    .clip(true)
+  }
+
+  @Builder
   widePrimaryContent() {
+    if (this.isScreenSwitchDevice()) {
+      this.screenSwitchEnvironmentCard()
+    }
     if (this.isAirerDevice()) {
       // 晾衣架：设备图/名称 + 升降电机是最高频入口，其余放在右栏。
       this.airerMotorLayout()
@@ -6354,7 +6474,7 @@ export struct DeviceDetailPage {
         this.deviceSection(section)
       }, (section: DeviceControlSection) => `wide_right_${this.detailSectionKey(section)}`)
     } else if (this.detailKind.length > 0) {
-      ForEach(this.wideSecondarySections(), (section: DeviceControlSection) => {
+      ForEach(this.wideRightSections(), (section: DeviceControlSection) => {
         this.wideDetailSection(section)
       }, (section: DeviceControlSection) => `wide_right_${this.detailSectionKey(section)}`)
     } else {

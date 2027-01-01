@@ -59,8 +59,8 @@ struct AboutPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('isDarkMode') isDarkMode: boolean = false;
   @StorageProp('navigationBarHeight') navigationBarHeight: number = 0;
-  @State versionName: string = '1.6.0';
-  @State versionCode: number = 1001501;
+  @State versionName: string = '1.7.0';
+  @State versionCode: number = 1001601;
 
   aboutToAppear(): void {
     FeedbackLogService.setCurrentPage('关于页');

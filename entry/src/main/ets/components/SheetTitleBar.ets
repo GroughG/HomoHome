@@ -11,11 +11,25 @@ import { IconCircleButton } from './IconCircleButton';
 @Component
 export struct SheetTitleBar {
   @Prop title: string = '';
+  @Prop showBack: boolean = false;
+  onBack: () => void = (): void => {
+  };
   onClose: () => void = (): void => {
   };
 
   build() {
     Row({ space: 12 }) {
+      if (this.showBack) {
+        IconCircleButton({
+          glass: true,
+          symbol: $r('sys.symbol.chevron_backward'),
+          buttonSize: 44,
+          iconSize: 20,
+          onAction: () => {
+            this.onBack();
+          }
+        })
+      }
       Text(this.title)
         .fontSize(24)
         .fontWeight(FontWeight.Bold)

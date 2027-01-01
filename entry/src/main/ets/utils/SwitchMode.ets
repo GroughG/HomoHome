@@ -148,7 +148,8 @@ export async function triggerWirelessClick(controller: DeviceController, did: st
   if (plan.actionSiid < 0 || plan.actionAiid < 0) {
     throw new Error('该无线开关规格未提供可用的单击动作');
   }
-  await controller.callAction(did, plan.actionSiid, plan.actionAiid, []);
+  // 单击动作在云端被明确拒绝时回退到局域网；不把网络超时当作可安全重发的失败。
+  await controller.callAction(did, plan.actionSiid, plan.actionAiid, [], true);
 }
 
 /** 在读取规格之前，按设备 URN 品类或常见型号名称识别开关类设备。 */

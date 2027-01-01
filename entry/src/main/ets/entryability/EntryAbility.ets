@@ -38,6 +38,11 @@ import { HarmonyShareService } from '../services/HarmonyShareService';
 import { describeSystemMaterialStatus } from '../utils/SystemMaterial';
 import { loadCustomFonts } from '../utils/CustomFonts';
 import { applyAppTheme } from '../utils/DesignTokens';
+import {
+  applyAutoDeviceFormLayout,
+  AUTO_DEVICE_FORM_KEY,
+  defaultAutoDeviceForm
+} from '../utils/DeviceFormLayout';
 
 const DOMAIN = 0x0000;
 
@@ -81,6 +86,10 @@ export default class EntryAbility extends UIAbility {
     const is2in1 = deviceInfo.deviceType === '2in1';
     const isWearable = deviceInfo.deviceType === 'wearable';
     const isLargeScreen = deviceInfo.deviceType === 'tablet' || is2in1;
+    const autoDeviceForm = AppSettingsStore.getBoolean(AUTO_DEVICE_FORM_KEY, defaultAutoDeviceForm(is2in1));
+    if (!AppSettingsStore.has(AUTO_DEVICE_FORM_KEY)) {
+      AppSettingsStore.setBoolean(AUTO_DEVICE_FORM_KEY, autoDeviceForm);
+    }
     let dualColumnMode = AppSettingsStore.getBoolean('dualColumnMode', isLargeScreen);
     if (!AppSettingsStore.has('dualColumnMode')) {
       AppSettingsStore.setBoolean('dualColumnMode', dualColumnMode);
@@ -115,6 +124,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('dualColumnMode', dualColumnMode);
     AppStorage.setOrCreate('autoMultiColumn', autoMultiColumn);
     AppStorage.setOrCreate('pcLayoutEnabled', pcLayoutEnabled);
+    AppStorage.setOrCreate('autoDeviceForm', autoDeviceForm);
+    AppStorage.setOrCreate('inFreeWindowMode', false);
     AppStorage.setOrCreate('temperatureFahrenheit', temperatureFahrenheit);
     AppStorage.setOrCreate('temperatureShowUnit', temperatureShowUnit);
     AppStorage.setOrCreate('infoExcludedDevices', infoExcludedDevices);
@@ -349,6 +360,29 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  /** 读取 2in1 当前是否自由窗口；自动模式下按电脑/平板形态应用侧栏或分栏布局。 */
+  private refreshFreeWindowMode(win: window.Window): void {
+    if (deviceInfo.deviceType !== '2in1') {
+      return;
+    }
+    try {
+      const inFreeWindowMode = win.isInFreeWindowMode();
+      AppStorage.setOrCreate('inFreeWindowMode', inFreeWindowMode);
+      const autoDeviceForm = AppStorage.get<boolean>('autoDeviceForm') === true;
+      const pcLayoutEnabled = AppStorage.get<boolean>('pcLayoutEnabled') === true;
+      const autoMultiColumn = AppStorage.get<boolean>('autoMultiColumn') === true;
+      const homeSmoothSwitch = AppStorage.get<boolean>('homeSmoothSwitch') === true;
+      const needsApply = inFreeWindowMode
+        ? (!pcLayoutEnabled || autoMultiColumn || homeSmoothSwitch)
+        : (pcLayoutEnabled || !autoMultiColumn);
+      if (autoDeviceForm && needsApply) {
+        applyAutoDeviceFormLayout(true, autoDeviceForm, inFreeWindowMode);
+      }
+    } catch (_err) {
+      // 旧系统版本没有自由窗口查询能力时保持现有手动布局。
+    }
+  }
+
   /**
    * 注册窗口尺寸与系统断点监听（PC/2in1 窗口拖拽、旋转、分屏时布局随动）。
    * 必须在 loadContent 回调内调用，此时窗口已完成布局。
@@ -363,12 +397,25 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('screenHeightVp', uiContext.px2vp(initRect.height));
       AppStorage.setOrCreate('currentWidthBreakpoint', uiContext.getWindowWidthBreakpoint());
       AppStorage.setOrCreate('currentHeightBreakpoint', uiContext.getWindowHeightBreakpoint());
+      this.refreshFreeWindowMode(win);
       win.on('windowSizeChange', (size: window.Size): void => {
         AppStorage.setOrCreate('screenWidthVp', uiContext.px2vp(size.width));
         AppStorage.setOrCreate('screenHeightVp', uiContext.px2vp(size.height));
         AppStorage.setOrCreate('currentWidthBreakpoint', uiContext.getWindowWidthBreakpoint());
         AppStorage.setOrCreate('currentHeightBreakpoint', uiContext.getWindowHeightBreakpoint());
+        this.refreshFreeWindowMode(win);
       });
+      if (deviceInfo.deviceType === '2in1') {
+        try {
+          win.on('freeWindowModeChange', (inFreeWindowMode: boolean): void => {
+            AppStorage.setOrCreate('inFreeWindowMode', inFreeWindowMode);
+            const autoDeviceForm = AppStorage.get<boolean>('autoDeviceForm') === true;
+            applyAutoDeviceFormLayout(true, autoDeviceForm, inFreeWindowMode);
+          });
+        } catch (_err) {
+          // 设备或系统版本不支持自由窗口事件时，由窗口尺寸刷新兜底。
+        }
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'unknown error';
       hilog.error(DOMAIN, 'testTag', 'registerWindowSizeListener failed, %{public}s', message);
@@ -382,6 +429,10 @@ export default class EntryAbility extends UIAbility {
       this.mainWindow.off('avoidAreaChange');
       try {
         this.mainWindow.off('windowTitleButtonRectChange');
+      } catch (err) {
+      }
+      try {
+        this.mainWindow.off('freeWindowModeChange');
       } catch (err) {
       }
       this.mainWindow = null;

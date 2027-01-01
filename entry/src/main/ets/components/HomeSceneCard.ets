@@ -41,7 +41,7 @@ export struct HomeLocalSceneCard {
         .fontFamily(this.actionFontFamily)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
-        .fontColor(HwColor.accentText)
+        .fontColor(HwColor.primary)
     }
     .height(44)
     .padding({ left: 16, right: 16 })
@@ -131,7 +131,12 @@ export struct HomeCloudSceneCard {
   @Prop glassCardEnabled: boolean = true;
   @Prop immersiveLightEnabled: boolean = true;
   @Prop leftHandMode: boolean = false;
+  /** 云端自动化：卡片内启用 / 停用开关（官方智能页自动化卡片同款） */
+  @Prop sceneEnabled: boolean = true;
+  @Prop showEnabledToggle: boolean = false;
+  @Prop toggleBusy: boolean = false;
   onRun: () => void = () => {};
+  onToggleEnabled: (on: boolean) => void = () => {};
 
   @Builder
   runPill() {
@@ -140,7 +145,7 @@ export struct HomeCloudSceneCard {
         .fontFamily(this.actionFontFamily)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
-        .fontColor(HwColor.accentText)
+        .fontColor(HwColor.primary)
     }
     .height(44)
     .padding({ left: 16, right: 16 })
@@ -150,7 +155,67 @@ export struct HomeCloudSceneCard {
     .justifyContent(FlexAlign.Center)
   }
 
-  build() {
+  /** 官方米家智能页「自动化」卡片：首行标题，次行绿色闹钟 + 执行 + 右侧开关；暗色 #232323 大字卡 */
+  @Builder
+  officialAutoCard() {
+    Column() {
+      Text(this.title)
+        .fontFamily(this.titleFontFamily)
+        .fontWeight(FontWeight.Medium)
+        .fontSize(17)
+        .fontColor(this.isDarkMode ? '#FFFFFF' : '#1B1F24')
+        .lineHeight(24)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+      Row() {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.alarm_fill'))
+            .fontSize(22)
+            .fontColor([HwColor.primary])
+          Row({ space: 2 }) {
+            SymbolGlyph($r('sys.symbol.play_fill'))
+              .fontSize(9)
+              .fontColor([HwColor.primary])
+            Text('执行')
+              .fontFamily(this.actionFontFamily)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(HwColor.primary)
+          }
+          .height(28)
+          .padding({ left: 6, right: 8 })
+          .borderRadius(14)
+          .backgroundColor(HwColor.accentFill)
+          .alignItems(VerticalAlign.Center)
+          .accessibilityText('执行')
+          .onClick(() => {
+            this.onRun();
+          })
+        }
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.sceneEnabled })
+          .selectedColor(HwColor.primary)
+          .enabled(!this.toggleBusy)
+          .onChange((isOn: boolean) => {
+            if (isOn !== this.sceneEnabled) {
+              this.onToggleEnabled(isOn);
+            }
+          })
+      }
+      .width('100%')
+      .margin({ top: 12 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 15, bottom: 13 })
+    .borderRadius(20)
+    .backgroundColor(this.isDarkMode ? '#1C1C1E' : '#FFFFFF')
+    .animation({ duration: 240, curve: Curve.EaseInOut })
+  }
+
+  @Builder
+  manualCard() {
     Row({ space: 14 }) {
       if (this.leftHandMode) {
         this.runPill()
@@ -222,5 +287,13 @@ export struct HomeCloudSceneCard {
     .onClick(() => {
       this.onRun();
     })
+  }
+
+  build() {
+    if (this.showEnabledToggle) {
+      this.officialAutoCard()
+    } else {
+      this.manualCard()
+    }
   }
 }

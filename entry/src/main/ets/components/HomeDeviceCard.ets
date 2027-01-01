@@ -52,6 +52,8 @@ export struct HomeDeviceCard {
   @Prop leftHandMode: boolean = false;
   @Prop largeCard: boolean = false;
   @Prop largeActions: HomeCardQuickAction[] = [];
+  @Prop showScreenSwitchTemperature: boolean = false;
+  @Prop screenSwitchTemperatureText: string = '--';
   @Prop nameFontFamily: string = '';
   @Prop textPrimaryColor: ResourceColor = HwColor.textPrimary;
   @Prop textSecondaryColor: ResourceColor = HwColor.textSecondary;
@@ -179,6 +181,20 @@ export struct HomeDeviceCard {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
+        if (this.showScreenSwitchTemperature) {
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.thermometer'))
+              .fontSize(15)
+              .fontColor([HwColor.primary])
+            Text(this.screenSwitchTemperatureText)
+              .fontFamily(this.nameFontFamily)
+              .fontWeight(FontWeight.Medium)
+              .fontSize(17)
+              .fontColor(HwColor.primary)
+              .maxLines(1)
+          }
+          .alignItems(VerticalAlign.Center)
+        }
         if (this.isFavorite) {
           SymbolGlyph($r('sys.symbol.star_fill'))
             .fontSize(14)
@@ -193,7 +209,8 @@ export struct HomeDeviceCard {
       Row({ space: 8 }) {
         ForEach(this.largeActions.slice(0, 3), (action: HomeCardQuickAction) => {
           this.largeActionButton(action)
-        }, (action: HomeCardQuickAction) => action.key)
+          // 键中包含选中态，确保乐观更新后 ForEach 会重建按钮并立即显示蓝色选中背景。
+        }, (action: HomeCardQuickAction) => `${action.key}_${action.active ? 'on' : 'off'}`)
       }
       .width('100%')
     }
@@ -456,6 +473,27 @@ export struct HomeDeviceCard {
   }
 
   @Builder
+  classicScreenTemperature() {
+    Row({ space: 4 }) {
+      SymbolGlyph($r('sys.symbol.thermometer'))
+        .fontSize(16)
+        .fontColor([HwColor.primary])
+      Text(this.screenSwitchTemperatureText)
+        .fontFamily(this.nameFontFamily)
+        .fontWeight(FontWeight.Medium)
+        .fontSize(18)
+        .fontColor(HwColor.primary)
+        .maxLines(1)
+    }
+    .height(40)
+    .padding({ left: 10, right: 12 })
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(20)
+    .backgroundColor(HwColor.accentFill)
+    .accessibilityText(this.displayName + '，温度 ' + this.screenSwitchTemperatureText)
+  }
+
+  @Builder
   classicCard() {
     Column() {
       Row({ space: 8 }) {
@@ -514,7 +552,9 @@ export struct HomeDeviceCard {
 
       Row() {
         if (this.leftHandMode) {
-          if (this.hasQuickSwitch) {
+          if (this.showScreenSwitchTemperature) {
+            this.classicScreenTemperature()
+          } else if (this.hasQuickSwitch) {
             this.classicPowerButton()
           }
           Blank()
@@ -522,7 +562,9 @@ export struct HomeDeviceCard {
         } else {
           this.deviceIconBlock()
           Blank()
-          if (this.hasQuickSwitch) {
+          if (this.showScreenSwitchTemperature) {
+            this.classicScreenTemperature()
+          } else if (this.hasQuickSwitch) {
             this.classicPowerButton()
           }
         }

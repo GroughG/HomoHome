@@ -35,7 +35,7 @@ import { XiaomiHomeSnapshot } from '../models/CacheState';
 import { JsonCache } from '../storage/JsonCache';
 import { XiaomiHomeRepository } from '../repositories/XiaomiHomeRepository';
 import { XiaomiSpecRepository } from '../repositories/XiaomiSpecRepository';
-import { MijiaApiClient, MijiaAuthData, MijiaConsumableItem, MijiaMessageItem } from '../cloud/MijiaApiClient';
+import { MijiaApiClient, MijiaAuthData, MijiaConsumableItem, MijiaMessageItem, normalizeMijiaAuth } from '../cloud/MijiaApiClient';
 import { TankTimerKind, TankPlanList, TankPlan, listTankPlans, changeTankPlan } from '../cloud/TankTimer';
 import { SecureMijiaAuthStorage } from '../storage/SecureMijiaAuthStorage';
 import { MijiaDeviceTransport } from '../controllers/MijiaDeviceTransport';
@@ -75,8 +75,9 @@ export class XiaomiDataService {
     if (stored === null) {
       throw new XiaomiAuthError(XiaomiErrorCode.AUTH_TOKEN_EXPIRED, 'not authenticated');
     }
-    this.mijiaAuth = stored;
-    this.mijiaClient = new MijiaApiClient(stored);
+    const normalized = normalizeMijiaAuth(stored);
+    this.mijiaAuth = normalized;
+    this.mijiaClient = new MijiaApiClient(normalized);
   }
 
   // 单个接口拒绝访问时，用家庭列表核对当前会话，不因断网或共享权限变化清除登录。
@@ -88,9 +89,10 @@ export class XiaomiDataService {
   }
 
   async setMijiaAuth(auth: MijiaAuthData): Promise<void> {
-    await SecureMijiaAuthStorage.save(auth);
-    this.mijiaAuth = auth;
-    this.mijiaClient = new MijiaApiClient(auth);
+    const normalized = normalizeMijiaAuth(auth);
+    await SecureMijiaAuthStorage.save(normalized);
+    this.mijiaAuth = normalized;
+    this.mijiaClient = new MijiaApiClient(normalized);
     this.profileCache = null;
   }
 
@@ -98,11 +100,13 @@ export class XiaomiDataService {
     if (this.mijiaAuth !== null) {
       return this.mijiaAuth;
     }
-    return SecureMijiaAuthStorage.load();
+    const stored = await SecureMijiaAuthStorage.load();
+    return stored === null ? null : normalizeMijiaAuth(stored);
   }
 
-  async getUserProfile(): Promise<XiaomiUser | null> {
-    if (this.profileCache !== null) {
+  async getUserProfile(forceRefresh: boolean = false): Promise<XiaomiUser | null> {
+    if (this.profileCache !== null &&
+      (!forceRefresh || this.profileCache.avatarUrl.length > 0)) {
       return this.profileCache;
     }
     await this.ensureReady();
@@ -203,6 +207,11 @@ export class XiaomiDataService {
   async runScene(sceneId: string, homeId: string): Promise<Record<string, Object>> {
     await this.ensureReady();
     return this.mijiaClient!.runScene(sceneId, homeId);
+  }
+
+  async setSceneEnabled(sceneId: string, homeId: string, enable: boolean): Promise<void> {
+    await this.ensureReady();
+    await this.mijiaClient!.setSceneEnabled(sceneId, homeId, enable);
   }
 
   async getDeviceSpec(urn: string): Promise<MIoTSpecInstance> {
